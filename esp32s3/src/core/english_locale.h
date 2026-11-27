@@ -1,0 +1,40 @@
+#pragma once
+
+static const char* ENGLISH_LOCALE_JSON = R"json(
+{
+  "locale":"en",
+  "name":"English",
+  "rtl":false,
+  "app.avatar":"Live Avatar & Riff Game",
+  "app.player":"Music & Samples",
+  "app.killswitch":"Killswitch & Strobe",
+  "app.led":"LED Studio",
+  "app.tuner":"Tuner & Metronome",
+  "app.arcade":"Guitar Arcade",
+  "app.settings":"System Settings",
+  "settings.language":"Language",
+  "settings.theme":"Interface theme",
+  "settings.plugins":"Plugins & Interface",
+  "settings.brightness":"Brightness",
+  "settings.remount":"Re-mount SD",
+  "common.start":"Start",
+  "common.stop":"Stop",
+  "common.reset":"Reset",
+  "common.back":"Back",
+  "common.on":"ON",
+  "common.off":"OFF",
+  "avatar.score":"SCORE",
+  "avatar.combo":"COMBO",
+  "avatar.best":"BEST",
+  "avatar.game_on":"GAME ON",
+  "avatar.game_off":"GAME OFF",
+  "avatar.great":"GREAT",
+  "avatar.warm":"WARM",
+  "player.no_track":"no track",
+  "tuner.metro":"Metro",
+  "tuner.start":"Start Metro",
+  "tuner.stop":"Stop Metro",
+  "battery.low":"Battery low",
+  "storage.sd_missing":"SD card missing: LittleFS fallback"
+}
+)json";

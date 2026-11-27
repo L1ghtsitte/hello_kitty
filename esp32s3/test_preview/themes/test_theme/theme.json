@@ -1,0 +1,25 @@
+{
+  "name": "GuitarOS Test Theme",
+  "mode": "light",
+  "wallpaper": "wallpaper.svg",
+  "colors": {
+    "background": "#f2f4f7",
+    "surface": "#ffffff",
+    "surfaceElevated": "#e8edf4",
+    "text": "#202329",
+    "muted": "#777f8d",
+    "accent": "#4b86dd",
+    "accent2": "#76aaf4",
+    "danger": "#df6b6b",
+    "success": "#77b98a"
+  },
+  "radius": { "small": 10, "medium": 16, "large": 22 },
+  "apps": {
+    "avatar": { "accent": "#4b86dd", "wallpaper": "wallpaper.svg" },
+    "player": { "accent": "#5578bf", "layout": "modern" },
+    "killswitch": { "accent": "#df6b6b", "layout": "modern" },
+    "led": { "accent": "#5aa58a", "layout": "modern" },
+    "tuner": { "accent": "#6d83bd", "layout": "modern" },
+    "settings": { "accent": "#4b86dd", "layout": "modern" }
+  }
+}
