@@ -1,15 +1,72 @@
-# GuitarOS
+# GuitarOS Chrome Edition
 
-Модульная прошивка ESP32-S3 для баритоновой электрогитары 27".
+Прошивка-«смартфон» на ESP32-S3 для баритоновой электрогитары 27".
+Монохромная дизайн-система Liquid Chrome & Obsidian, оконная оболочка на LVGL 8.3,
+три guitar-driven игры, PSRAM-буферизация и 60 FPS refresh cycle.
 
 ## Структура исходников
 
-- `src/core/` — конфигурация, хранилище и беспроводная подсистема
-- `src/audio/` — DSP гитарного входа и аудиомикшер
-- `src/hardware/` — энкодер, батарея и WS2812B
-- `src/ui/` — LVGL рабочий стол
-- `src/apps/` — аватар, плеер, строб, LED Studio, тюнер и настройки
-- `src/generated/` — встроенный веб-интерфейс и QR-код
+- `src/core/` — конфигурация железа, SD/LittleFS-хранилище, Wi-Fi/BLE, i18n, рекорды
+- `src/audio/` — аудиодвижок (I2S -> PCM5102A) и DSP гитарного входа 8 кГц
+- `src/hardware/` — энкодер EC11, киллсвитч PC817, монитор 18650, WS2812B
+- `src/ui/` — оболочка ОС по модулям: `ui_theme` (дизайн-система и иконки),
+  `ui_statusbar` (статус-бар LIVE/MUTE/STROBE), `ui_shade` (Control Center
+  и режим «Сцена»), `ui_launcher` (рабочие столы, осциллограф телеметрии,
+  сетка приложений), `ui_desktop` (ядро: драйверы, строб, сон, жизненный
+  цикл приложений), `boot_splash`, растеризатор `gfx`
+- `src/apps/` — плеер, Killswitch Pro, Chrome LED, тюнер, настройки
+  в стиле смартфона и игровой центр Arcade (`arcade_*`)
+- `src/generated/` — встроенный веб-интерфейс и генератор QR-кодов
+
+## Архитектура оболочки
+
+```text
++---------------------------------+
+| 24 px  статус-бар (layer_top)   |  гитара / KS / DND - время/трек - Wi-Fi BT SD батарея
++---------------------------------+
+|         контент приложений      |  свайп страниц рабочего стола
++---------------------------------+
+|        gesture pill (24 px)     |  тап/свайп вверх -> рабочий стол
++---------------------------------+
+```
+
+- Шторка Control Center: тап или свайп вниз по статус-бару, двойной клик энкодера.
+  Фон затемняется на 75%, карточки toggles 2x2 (Wi-Fi / BLE / LED / Scene),
+  два металлических слайдера яркости и громкости, мини-плеер с prev/play/next.
+- Scene-режим перекрывает контент «поглотителем» тапов; разблокировка - свайп
+  от 40 px в любую сторону, одиночный клик энкодера или повторный тап по плитке.
+  Гашение экрана по таймауту настраивается в Settings.
+- Строб-киллсвитч реализован в оболочке: им управляет приложение Killswitch Pro
+  (тап-темпо с энкодера или кнопки TAP TEMPO). GPIO42 -> PC817 шунтирует сигнал,
+  экран и LED мигают в ритм; статус-бар показывает LIVE / ARMED / STROBE / MUTE.
+- Пока открыт Arcade, выносная кнопка работает игровым контроллером (прыжок/удар
+  в долю) и не переключает киллсвитч; на рабочем столе она снова mute-педаль.
+
+## Игровой центр (Arcade & Avatar)
+
+| Режим | Управление | Рекорд |
+|---|---|---|
+| Live Metal Avatar | живой сигнал гитары: ритм палм-мьютов, соло, киллсвитч | `avatar_best` |
+| Riff Runner | низкие ноты - пригнуться, высокие - прыжок, атака - выстрел; дублирование выносной кнопкой и тапом | `runner_best` |
+| Rhythm Challenge | удар медиатором, выносной кнопкой или энкодером точно в долю, множитель x2..x16 | `rhythm_best` |
+
+Рекорды и выбранная сложность хранятся в `/system/records.json`.
+Спрайты аватара - `/avatars/<профиль>/` (.bmp/.bin RGB565 + `profile.json` с состояниями
+idle, smile, rage, solo, sleep, strobe); переключение профилей - ручка энкодера.
+
+## SD-карта (fallback - LittleFS)
+
+```text
+/music      фоновая музыка WAV/MP3
+/samples    мгновенные сэмпл-пэды плеера
+/drums      драм-лупы для ритм-режима
+/avatars    наборы спрайтов аватара
+/system     config.json, records.json, логи, www/index.html, локали
+/themes     liquid_chrome и пользовательские темы
+```
+
+Папки и базовые файлы создаются при первом старте. Веб-консоль в той же
+черно-серебристой гамме поднимается на `http://<ip>/` (статус, файлы, загрузка).
 
 ## Сборка
 
@@ -19,122 +76,10 @@ pio run -t upload
 pio device monitor
 ```
 
-Проект использует custom board profile `guitaros_s3_n16r8`, таблицу разделов `partitions.csv`, 16 MB flash и 8 MB OPI PSRAM.
+Custom board `guitaros_s3_n16r8`, `partitions.csv` (2 x 6.25 MB OTA + 3.6 MB LittleFS),
+16 MB flash / 8 MB OPI PSRAM. `lv_conf.h` подключается для всех целей сборки через
+`-Iinclude` в `platformio.ini`.
 
-Подробная распиновка и схема смещения входа находятся в `WIRING_AND_PINOUT.md`.
-
-## Пользовательская локализация
-
-Английский встроен fallback-локалью. Дополнительные языки загружаются из:
-
-```text
-/system/locales/<code>.json
-```
-
-Пример:
-
-```json
-{
-  "locale": "ru",
-  "name": "Русский",
-  "rtl": false,
-  "app.avatar": "Живой аватар",
-  "app.settings": "Настройки"
-}
-```
-
-Неуказанные ключи остаются английскими.
-
-## Темы интерфейса
-
-Каждая тема находится в `/themes/<id>/theme.json`:
-
-```json
-{
-  "name": "My Theme",
-  "colors": {
-    "background": "#0b0b14",
-    "card": "#171724",
-    "text": "#f4f4f8",
-    "dim": "#8a8aa0",
-    "accent": "#ff5fa2",
-    "accent2": "#37e6ff",
-    "warning": "#ff4d4d"
-  }
-}
-```
-
-## Декларативные плагины
-
-Плагин находится в `/plugins/<id>/plugin.json`:
-
-```json
-{
-  "name": "My Visualizer",
-  "version": "1.0.0",
-  "author": "User",
-  "enabled": false,
-  "visualizer": "spectrum",
-  "tileAccent": "#37e6ff"
-}
-```
-
-Произвольный машинный код плагина не выполняется: поддерживаются безопасные manifest hooks, themes и визуализаторы интерфейса.
-
-## Guitar Arcade
-
-Приложение содержит три мини-игры:
-
-- Snake — поворот энкодером или тачсвайпами.
-- Flappy — касание экрана, Ext Button или энкодер дают импульс.
-- Beat-Rush — энкодер выбирает lane; гитарные onset попадают по ритму и синхронизируют LED.
-
-Рекорды сохраняются в `/system/arcade.json` на SD или LittleFS.
-
-## Theme ZIP / wallpapers / display orientation
-
-User theme package is stored on SD as `/themes/custom_theme.zip` or under `/themes/<id>/`.
-
-Expected archive structure:
-
-```text
-custom_theme/
-  theme.json
-  wallpaper.svg
-  wallpapers/
-  apps/
-  locales/
-  avatars/hello_kitty.svg
-```
-
-`theme.json` supports global colors and per-app customization:
-
-```json
-{
-  "name": "Custom Theme",
-  "wallpaper": "wallpaper.svg",
-  "colors": {
-    "background": "#f2f4f7",
-    "surface": "#ffffff",
-    "text": "#202329",
-    "muted": "#777f8d",
-    "accent": "#4b86dd"
-  },
-  "apps": {
-    "player": { "accent": "#5578bf", "layout": "modern" },
-    "settings": { "accent": "#4b86dd", "layout": "modern" }
-  }
-}
-```
-
-Settings supports Portrait and Landscape display orientation, wallpaper selection and ZIP theme import. Test theme package and Hello Kitty asset are included in `test_preview/themes/test_theme.zip` and `test_preview/assets/hello_kitty.svg`.
-
-The Riff Game has been removed from the avatar application. It now works as a live avatar viewer/procedural character profile with downloadable frames in `/avatars/<profile>/`.
-
-## System translations
-
-Built-in/full JSON locale packs:
-
-- `en`, `ru`, `de`, `fr`, `es`, `ja`, `zh`
-
-Locale packs are under `test_preview/locales/` for preview and are auto-deployed to `/system/locales/` on SD/LittleFS. Missing keys fall back to English.
+Распиновка и схема смещения входа - в `WIRING_AND_PINOUT.md`. Распределение ядер
+FreeRTOS: Core 1 - I2S/DMA, микшер и DSP-анализ гитары; Core 0 - LVGL, игры,
+LED, Wi-Fi и веб-сервер.

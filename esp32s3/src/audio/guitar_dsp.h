@@ -18,6 +18,8 @@ enum GuitarTone : uint8_t {
     TONE_SOLO        /* high lead / harmonics */
 };
 
+#define WAVE_POINTS 64
+
 struct GuitarSnapshot {
     float env = 0;        /* smoothed envelope 0..1 */
     float rms = 0;        /* instantaneous RMS 0..1 */
@@ -25,6 +27,7 @@ struct GuitarSnapshot {
     int midiNote = -1;    /* nearest MIDI note */
     float cents = 0;      /* deviation from the note, -50..50 */
     float bands[BAND_COUNT] = {0};   /* 0..1 normalized log bands */
+    float wave[WAVE_POINTS] = {0};   /* last 256 samples, ~-1..1, for the scope */
     float bpm = 0;
     uint32_t lastOnsetMs = 0;
     GuitarTone tone = TONE_NONE;

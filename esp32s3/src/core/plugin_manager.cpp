@@ -15,15 +15,15 @@ static lv_color_t jsonColor(JsonVariant v, uint32_t fallback) {
 }
 
 bool PluginManager::begin() {
-    theme_.id = "cyber_kawaii";
-    theme_.name = "Cyber-Kawaii";
-    theme_.bg = lv_color_hex(0x0b0b14);
-    theme_.card = lv_color_hex(0x171724);
-    theme_.text = lv_color_hex(0xf4f4f8);
-    theme_.dim = lv_color_hex(0x8a8aa0);
-    theme_.accent = lv_color_hex(0xff5fa2);
-    theme_.accent2 = lv_color_hex(0x37e6ff);
-    theme_.warning = lv_color_hex(0xff4d4d);
+    theme_.id = "liquid_chrome";
+    theme_.name = "Liquid Chrome";
+    theme_.bg = lv_color_hex(0x000000);
+    theme_.card = lv_color_hex(0x1A1A1A);
+    theme_.text = lv_color_hex(0xFFFFFF);
+    theme_.dim = lv_color_hex(0xA0A0A0);
+    theme_.accent = lv_color_hex(0xC0C0C0);
+    theme_.accent2 = lv_color_hex(0xE0E0E0);
+    theme_.warning = lv_color_hex(0xFFFFFF);
 
     SysConfig c = storage.getConfig();
     applyTheme(c.themeProfile);
@@ -31,7 +31,7 @@ bool PluginManager::begin() {
 }
 
 bool PluginManager::applyTheme(const char* themeId) {
-    if (!themeId || !themeId[0]) themeId = "cyber_kawaii";
+    if (!themeId || !themeId[0]) themeId = "liquid_chrome";
     String path = storage.path("/themes/") + themeId + "/theme.json";
     String data;
     if (storage.readFileToString(path, data)) {
@@ -39,26 +39,26 @@ bool PluginManager::applyTheme(const char* themeId) {
         if (!deserializeJson(doc, data)) {
             theme_.id = themeId;
             theme_.name = doc["name"] | themeId;
-            theme_.bg = jsonColor(doc["colors"]["background"], 0x0b0b14);
-            theme_.card = jsonColor(doc["colors"]["card"], 0x171724);
-            theme_.text = jsonColor(doc["colors"]["text"], 0xf4f4f8);
-            theme_.dim = jsonColor(doc["colors"]["dim"], 0x8a8aa0);
-            theme_.accent = jsonColor(doc["colors"]["accent"], 0xff5fa2);
-            theme_.accent2 = jsonColor(doc["colors"]["accent2"], 0x37e6ff);
-            theme_.warning = jsonColor(doc["colors"]["warning"], 0xff4d4d);
+            theme_.bg = jsonColor(doc["colors"]["background"], 0x000000);
+            theme_.card = jsonColor(doc["colors"]["card"], 0x1A1A1A);
+            theme_.text = jsonColor(doc["colors"]["text"], 0xFFFFFF);
+            theme_.dim = jsonColor(doc["colors"]["dim"], 0xA0A0A0);
+            theme_.accent = jsonColor(doc["colors"]["accent"], 0xC0C0C0);
+            theme_.accent2 = jsonColor(doc["colors"]["accent2"], 0xE0E0E0);
+            theme_.warning = jsonColor(doc["colors"]["warning"], 0xFFFFFF);
             return true;
         }
     }
-    if (!strcmp(themeId, "cyber_kawaii") || theme_.id.isEmpty()) {
-        theme_.id = "cyber_kawaii";
-        theme_.name = "Cyber-Kawaii";
-        theme_.bg = lv_color_hex(0x0b0b14);
-        theme_.card = lv_color_hex(0x171724);
-        theme_.text = lv_color_hex(0xf4f4f8);
-        theme_.dim = lv_color_hex(0x8a8aa0);
-        theme_.accent = lv_color_hex(0xff5fa2);
-        theme_.accent2 = lv_color_hex(0x37e6ff);
-        theme_.warning = lv_color_hex(0xff4d4d);
+    if (!strcmp(themeId, "liquid_chrome") || theme_.id.isEmpty()) {
+        theme_.id = "liquid_chrome";
+        theme_.name = "Liquid Chrome";
+        theme_.bg = lv_color_hex(0x000000);
+        theme_.card = lv_color_hex(0x1A1A1A);
+        theme_.text = lv_color_hex(0xFFFFFF);
+        theme_.dim = lv_color_hex(0xA0A0A0);
+        theme_.accent = lv_color_hex(0xC0C0C0);
+        theme_.accent2 = lv_color_hex(0xE0E0E0);
+        theme_.warning = lv_color_hex(0xFFFFFF);
         return true;
     }
     return false;

@@ -276,6 +276,11 @@ void GuitarDSP::publish() {
     live_.bpm = bpm_;
     live_.lastOnsetMs = lastOnsetMs_;
 
+    /* waveform strip: last 256 samples of the analysis window, 64 points */
+    for (int i = 0; i < WAVE_POINTS; i++) {
+        live_.wave[i] = window_[DSP_YIN_WINDOW - 256 + i * 4];
+    }
+
     if (pubMutex_) xSemaphoreTake(pubMutex_, portMAX_DELAY);
     pub_ = live_;
     if (pubMutex_) xSemaphoreGive(pubMutex_);

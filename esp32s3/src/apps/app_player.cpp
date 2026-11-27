@@ -1,10 +1,16 @@
+/**
+ * App: Music Player. SD/LittleFS folder navigation, MP3/WAV playback
+ * with PSRAM buffering, tappable seek bar, live silver FFT spectrum
+ * and eight instant sample pads.
+ */
 #include "app_player.h"
 #include "ui_desktop.h"
+#include "ui_theme.h"
 #include "storage_manager.h"
 #include "audio_engine.h"
 #include "controls.h"
-
-using namespace ui;
+#include <lvgl.h>
+#include <string.h>
 
 static lv_obj_t* scr_ = nullptr;
 static lv_obj_t* list_ = nullptr;
@@ -13,8 +19,8 @@ static lv_obj_t* lblTitle_ = nullptr;
 static lv_obj_t* lblTime_ = nullptr;
 static lv_obj_t* slider_ = nullptr;
 static lv_obj_t* btnPlay_ = nullptr;
-static lv_obj_t* pads_[8] = {};
 static lv_obj_t* bandObjs_[8] = {};
+static lv_obj_t* pads_[6] = {};
 static lv_timer_t* tick_ = nullptr;
 
 static String curDir_;
@@ -63,7 +69,7 @@ static void list_item_cb(lv_event_t* e) {
     playIndex(pi);
 }
 
-static void list_up_cb(lv_event_t* e) {
+static void list_up_cb(lv_event_t*) {
     int i = curDir_.lastIndexOf('/');
     String parent = (i <= 0) ? String("/") : curDir_.substring(0, i);
     if (parent.length() < (int)strlen(storage.base())) parent = String(storage.base());
@@ -75,10 +81,13 @@ static void list_up_cb(lv_event_t* e) {
 }
 
 void app_player_refresh_list() {
+    if (!list_ || !lv_obj_is_valid(list_)) return;
     lv_obj_clean(list_);
-    ui::setGroup(nullptr);
 
     lv_obj_t* up = lv_list_add_btn(list_, LV_SYMBOL_LEFT, "..");
+    lv_obj_set_width(up, 204);
+    lv_obj_set_style_bg_color(up, chrome::CARD_HI(), 0);
+    lv_obj_set_style_text_color(up, chrome::WHITE(), 0);
     lv_obj_add_event_cb(up, list_up_cb, LV_EVENT_CLICKED, NULL);
 
     int idx = 0;
@@ -86,15 +95,17 @@ void app_player_refresh_list() {
         const char* icon = e.isDir ? LV_SYMBOL_DIRECTORY
                           : (isMedia(e.name) ? LV_SYMBOL_AUDIO : LV_SYMBOL_FILE);
         lv_obj_t* btn = lv_list_add_btn(list_, icon, e.name.c_str());
-        lv_obj_set_style_text_color(btn, e.isDir ? COL_CYAN : COL_TXT, 0);
-        lv_obj_set_style_bg_color(btn, COL_CARD, 0);
+        lv_obj_set_width(btn, 204);
+        lv_obj_set_style_bg_color(btn, chrome::CARD(), 0);
+        lv_obj_set_style_text_color(btn, e.isDir ? chrome::SILVER() : chrome::WHITE(), 0);
+        lv_obj_set_style_border_width(btn, 0, 0);
         lv_obj_add_event_cb(btn, list_item_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)idx);
         idx++;
     }
     lv_label_set_text(lblPath_, curDir_.c_str());
 }
 
-static void btnPlay_cb(lv_event_t* e) {
+static void btnPlay_cb(lv_event_t*) {
     if (audio.musicPlaying()) {
         audio.stopMusic();
     } else if (!playlist_.empty()) {
@@ -102,8 +113,8 @@ static void btnPlay_cb(lv_event_t* e) {
     }
 }
 
-static void btnPrev_cb(lv_event_t* e) { audio.prevTrack(); }
-static void btnNext_cb(lv_event_t* e) { audio.nextTrack(); }
+static void btnPrev_cb(lv_event_t*) { audio.prevTrack(); }
+static void btnNext_cb(lv_event_t*) { audio.nextTrack(); }
 
 static void slider_cb(lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
@@ -111,8 +122,7 @@ static void slider_cb(lv_event_t* e) {
         seekDragging_ = true;
     } else if (code == LV_EVENT_RELEASED) {
         seekDragging_ = false;
-        lv_obj_t* s = lv_event_get_target(e);
-        audio.seekPercent((float)lv_slider_get_value(s) / 1000.0f);
+        audio.seekPercent((float)lv_slider_get_value(lv_event_get_target(e)) / 1000.0f);
     }
 }
 
@@ -131,7 +141,8 @@ static void padsRefresh() {
         if (!e.isDir && isMedia(e.name))
             padFiles_.push_back(storage.path(DIR_SAMPLES) + "/" + e.name);
     }
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 6; i++) {
+        if (!pads_[i] || !lv_obj_is_valid(pads_[i])) continue;
         lv_obj_t* l = (lv_obj_t*)lv_obj_get_child(pads_[i], 0);
         if (i < (int)padFiles_.size()) {
             String n = padFiles_[i];
@@ -143,15 +154,12 @@ static void padsRefresh() {
     }
 }
 
-static void tick_cb(lv_timer_t* t) {
-    if (audio.musicPlaying()) {
-        lv_obj_set_style_text_color(lblTitle_, COL_PINK, 0);
-        lv_label_set_text((lv_obj_t*)lv_obj_get_child(btnPlay_, 0), LV_SYMBOL_PAUSE);
-    } else {
-        lv_obj_set_style_text_color(lblTitle_, COL_DIM, 0);
-        lv_label_set_text((lv_obj_t*)lv_obj_get_child(btnPlay_, 0), LV_SYMBOL_PLAY);
-    }
-    lv_label_set_text(lblTitle_, audio.musicTitle().length() ? audio.musicTitle().c_str() : "no track");
+static void tick_cb(lv_timer_t*) {
+    lv_label_set_text((lv_obj_t*)lv_obj_get_child(btnPlay_, 0),
+                      audio.musicPlaying() ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    String title = audio.musicTitle();
+    lv_label_set_text(lblTitle_, title.length() ? title.c_str() : "no track");
+    lv_obj_set_style_text_color(lblTitle_, audio.musicPlaying() ? chrome::WHITE() : chrome::MID(), 0);
 
     uint32_t len = audio.musicLenMs();
     uint32_t pos = audio.musicPosMs();
@@ -167,122 +175,117 @@ static void tick_cb(lv_timer_t* t) {
     float bands[BAND_COUNT];
     audio.getSpectrum(bands);
     for (int i = 0; i < BAND_COUNT; i++) {
-        int h = 3 + (int)(bands[i] * 37);
-        if (h > 40) h = 40;
+        int h = 4 + (int)(bands[i] * 38);
+        if (h > 42) h = 42;
         lv_obj_set_height(bandObjs_[i], h);
     }
-
-    if (controls.encoderClick() && ui::currentApp() == APP_PLAYER) {
-        if (audio.musicPlaying()) audio.stopMusic();
-        else if (!playlist_.empty()) playIndex(0);
-    }
 }
+
+static void btnPlay_sync_cb(lv_event_t*) { btnPlay_cb(nullptr); }
 
 void app_player_open() {
     curDir_ = storage.path(DIR_MUSIC);
     storage.listDir(curDir_, entries_);
     rebuildPlaylist();
 
-    scr_ = ui::newScreenWithBar("Music & Samples");
+    scr_ = ui::newScreenWithBar();
+    chrome::appHeader(scr_, "MUSIC PLAYER");
 
-    lblPath_ = lv_label_create(scr_);
-    lv_obj_set_style_text_color(lblPath_, COL_CYAN, 0);
-    lv_label_set_text(lblPath_, curDir_.c_str());
-    lv_obj_align(lblPath_, LV_ALIGN_TOP_LEFT, 2, 28);
-
+    /* spectrum row */
     for (int i = 0; i < BAND_COUNT; i++) {
         lv_obj_t* b = lv_obj_create(scr_);
         lv_obj_remove_style_all(b);
-        lv_obj_set_size(b, 22, 3);
-        lv_obj_set_style_bg_color(b, COL_PINK, 0);
+        lv_obj_set_size(b, 20, 4);
+        lv_obj_set_style_bg_color(b, chrome::SILVER(), 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(b, 3, 0);
-        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 4 + i * 29, 46);
+        lv_obj_set_style_radius(b, 2, 0);
+        lv_obj_set_style_bg_grad_color(b, chrome::WHITE(), 0);
+        lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 12 + i * 27, 58);
         bandObjs_[i] = b;
     }
 
-    list_ = lv_list_create(scr_);
-    lv_obj_set_size(list_, 236, 112);
-    lv_obj_align(list_, LV_ALIGN_TOP_MID, 0, 90);
-    lv_obj_set_style_bg_color(list_, COL_BG, 0);
+    /* file browser */
+    list_ = lv_obj_create(scr_);
+    lv_obj_remove_style_all(list_);
+    lv_obj_set_size(list_, 216, 58);
+    lv_obj_align(list_, LV_ALIGN_TOP_MID, 0, 106);
+    lv_obj_set_style_bg_color(list_, chrome::CARD(), 0);
+    lv_obj_set_style_bg_opa(list_, LV_OPA_40, 0);
+    lv_obj_set_style_radius(list_, 12, 0);
+    lv_obj_set_style_border_width(list_, 1, 0);
+    lv_obj_set_style_border_color(list_, lv_color_hex(0x333333), 0);
+    lv_obj_set_style_pad_all(list_, 4, 0);
+    lv_obj_set_scroll_dir(list_, LV_DIR_VER);
+    lv_obj_set_flex_flow(list_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     app_player_refresh_list();
 
-    lblTitle_ = lv_label_create(scr_);
-    lv_obj_set_width(lblTitle_, 232);
-    lv_label_set_long_mode(lblTitle_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_color(lblTitle_, COL_DIM, 0);
-    lv_label_set_text(lblTitle_, "no track");
-    lv_obj_align(lblTitle_, LV_ALIGN_TOP_LEFT, 4, 204);
-
-    slider_ = lv_slider_create(scr_);
-    lv_obj_set_size(slider_, 232, 12);
-    lv_slider_set_range(slider_, 0, 1000);
-    lv_obj_align(slider_, LV_ALIGN_TOP_LEFT, 4, 222);
-    lv_obj_add_event_cb(slider_, slider_cb, LV_EVENT_ALL, NULL);
-    lv_obj_set_style_bg_color(slider_, lv_color_hex(0x23233a), 0);
-    lv_obj_set_style_bg_color(slider_, COL_CYAN, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(slider_, COL_PINK, LV_PART_KNOB);
-
-    lblTime_ = lv_label_create(scr_);
-    lv_obj_set_style_text_color(lblTime_, COL_DIM, 0);
-    lv_label_set_text(lblTime_, "0:00 / 0:00");
-    lv_obj_align(lblTime_, LV_ALIGN_TOP_LEFT, 4, 240);
-
-    btnPlay_ = lv_btn_create(scr_);
-    lv_obj_set_size(btnPlay_, 56, 28);
-    lv_obj_align(btnPlay_, LV_ALIGN_TOP_LEFT, 4, 258);
-    lv_obj_set_style_bg_color(btnPlay_, COL_PINK, 0);
-    lv_obj_t* pl = lv_label_create(btnPlay_);
-    lv_label_set_text(pl, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_color(pl, lv_color_hex(0x141018), 0);
-    lv_obj_center(pl);
-    lv_obj_add_event_cb(btnPlay_, btnPlay_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t* bp = lv_btn_create(scr_);
-    lv_obj_set_size(bp, 44, 28);
-    lv_obj_align(bp, LV_ALIGN_TOP_LEFT, 66, 258);
-    lv_obj_set_style_bg_color(bp, COL_CARD, 0);
-    lv_obj_t* plp = lv_label_create(bp);
-    lv_label_set_text(plp, LV_SYMBOL_PREV);
-    lv_obj_set_style_text_color(plp, COL_TXT, 0);
-    lv_obj_center(plp);
-    lv_obj_add_event_cb(bp, btnPrev_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t* bn = lv_btn_create(scr_);
-    lv_obj_set_size(bn, 44, 28);
-    lv_obj_align(bn, LV_ALIGN_TOP_LEFT, 114, 258);
-    lv_obj_set_style_bg_color(bn, COL_CARD, 0);
-    lv_obj_t* pln = lv_label_create(bn);
-    lv_label_set_text(pln, LV_SYMBOL_NEXT);
-    lv_obj_set_style_text_color(pln, COL_TXT, 0);
-    lv_obj_center(pln);
-    lv_obj_add_event_cb(bn, btnNext_cb, LV_EVENT_CLICKED, NULL);
-
-    /* sample pads: one row of 8 */
-    for (int i = 0; i < 8; i++) {
+    /* sample pads: 3 x 2 grid */
+    for (int i = 0; i < 6; i++) {
         lv_obj_t* b = lv_btn_create(scr_);
-        lv_obj_set_size(b, 27, 30);
-        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 2 + i * 29, 288);
-        lv_obj_set_style_bg_color(b, COL_CARD, 0);
-        lv_obj_set_style_border_color(b, COL_CYAN, 0);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, 66, 28);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 12 + (i % 3) * 72, 168 + (i / 3) * 32);
+        lv_obj_set_style_bg_color(b, chrome::CARD(), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(b, 8, 0);
         lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_border_color(b, chrome::SILVER_DIM(), 0);
         lv_obj_t* l = lv_label_create(b);
         lv_label_set_text(l, "-");
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(l, 24);
-        lv_obj_set_style_text_color(l, COL_TXT, 0);
+        lv_obj_set_width(l, 22);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(l, chrome::WHITE(), 0);
         lv_obj_center(l);
         lv_obj_add_event_cb(b, pad_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
         pads_[i] = b;
     }
-
     padsRefresh();
-    lv_scr_load(scr_);
+
+    lblPath_ = lv_label_create(scr_);
+    lv_obj_set_style_text_font(lblPath_, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(lblPath_, chrome::MID(), 0);
+    lv_label_set_text(lblPath_, curDir_.c_str());
+    lv_obj_align(lblPath_, LV_ALIGN_TOP_MID, 0, 232);
+
+    /* now playing */
+    lblTitle_ = lv_label_create(scr_);
+    lv_obj_set_width(lblTitle_, 216);
+    lv_label_set_long_mode(lblTitle_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_color(lblTitle_, chrome::WHITE(), 0);
+    lv_label_set_text(lblTitle_, "no track");
+    lv_obj_align(lblTitle_, LV_ALIGN_TOP_MID, 0, 244);
+
+    slider_ = chrome::slider(scr_, 216, 10, 0, 1000, 0, slider_cb);
+    lv_obj_align(slider_, LV_ALIGN_TOP_MID, 0, 256);
+
+    lblTime_ = lv_label_create(scr_);
+    lv_obj_set_style_text_font(lblTime_, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(lblTime_, chrome::SILVER_DIM(), 0);
+    lv_label_set_text(lblTime_, "0:00 / 0:00");
+    lv_obj_align(lblTime_, LV_ALIGN_TOP_LEFT, 12, 272);
+
+    /* transport on the time row, right side */
+    lv_obj_t* prev = chrome::roundBtn(scr_, 26, LV_SYMBOL_PREV, false, btnPrev_cb, nullptr);
+    lv_obj_align(prev, LV_ALIGN_TOP_LEFT, 148, 270);
+    btnPlay_ = chrome::roundBtn(scr_, 30, LV_SYMBOL_PLAY, true, btnPlay_sync_cb, nullptr);
+    lv_obj_align(btnPlay_, LV_ALIGN_TOP_LEFT, 180, 268);
+    lv_obj_t* next = chrome::roundBtn(scr_, 26, LV_SYMBOL_NEXT, false, btnNext_cb, nullptr);
+    lv_obj_align(next, LV_ALIGN_TOP_LEFT, 216, 270);
+
+    ui::loadScreen(scr_);
     tick_ = lv_timer_create(tick_cb, 100, NULL);
+
+    ui::setClickHandler([]() { btnPlay_cb(nullptr); });
 }
 
 void app_player_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
-    ui::setGroup(nullptr);
     if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    list_ = nullptr;
+    btnPlay_ = nullptr;
+    seekDragging_ = false;
+    ui::setClickHandler(nullptr);
 }

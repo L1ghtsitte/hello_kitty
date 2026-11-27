@@ -30,6 +30,10 @@ public:
     /* external footswitch */
     bool extClick();                     /* consume a footswitch click */
     void setExtHandler(void (*fn)(bool latched)) { extHandler_ = fn; }
+    /* game mode: the footswitch becomes a game action instead of
+       toggling the killswitch latch (Arcade modes set this while open) */
+    void setExtGameMode(bool g) { extGame_.store(g); }
+    bool extGameMode() const { return extGame_.load(); }
 
 private:
     static void IRAM_ATTR encISR();
@@ -47,6 +51,7 @@ private:
 
     std::atomic<bool> killActive_{false};
     std::atomic<bool> killLatched_{false};
+    std::atomic<bool> extGame_{false};
 
     std::atomic<int> extClicks_{0};
     int extClicksSeen_ = 0;

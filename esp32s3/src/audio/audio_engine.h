@@ -47,6 +47,7 @@ public:
     void seekPercent(float pct);
     void nextTrack();
     void prevTrack();
+    void playPause();            /* stop if playing, else resume playlist */
     void setPlaylist(const std::vector<String>& files, int startIndex);
     bool playlistEmpty() const;
 

@@ -1,12 +1,13 @@
 /**
- * GuitarOS - unified hardware config, constants and runtime settings struct.
- * Baritone 27" custom guitar, Hello Kitty / Cyber-Metal edition.
+ * GuitarOS Chrome Edition - unified hardware config, constants and
+ * runtime settings struct. Baritone 27" custom guitar, Hello Kitty /
+ * Liquid Chrome & Obsidian monochrome edition.
  */
 #pragma once
 #include <stdint.h>
 #include <string.h>
 
-#define GUITAROS_VERSION "1.0.0"
+#define GUITAROS_VERSION "2.0.0"
 #define GUITAROS_HOSTNAME "gutaria"
 
 /* ---------------- Pins (ESP32-S3-DevKitC-1 N16R8) ---------------- */
@@ -104,6 +105,7 @@
 #define DIR_WWW             "/system/www"
 #define FILE_CONFIG         "/system/config.json"
 #define FILE_SCORE          "/system/score.json"
+#define FILE_RECORDS        "/system/records.json"
 #define FILE_LOGS           "/system/logs.txt"
 #define FILE_INDEX          "/system/www/index.html"
 
@@ -127,6 +129,7 @@ struct SysConfig {
     /* Screen */
     uint8_t brightness;         /* 10..255 */
     uint8_t rotation;           /* 0..3 */
+    uint8_t sleepTimeoutSec;    /* 0 = never, else seconds of inactivity before screen off */
     char    language[16];       /* BCP 47 locale code: en, ru, etc. */
     char    themeProfile[48];   /* /themes/<profile>/theme.json */
     char    wallpaperPath[96];
@@ -169,8 +172,9 @@ struct SysConfig {
         memset(language, 0, sizeof(language));
         memset(themeProfile, 0, sizeof(themeProfile));
         strncpy(language, "en", sizeof(language) - 1);
-        strncpy(themeProfile, "cyber_kawaii", sizeof(themeProfile) - 1);
+        strncpy(themeProfile, "liquid_chrome", sizeof(themeProfile) - 1);
         rotation = 0;
+        sleepTimeoutSec = 0;
         touchInvX = false;
         touchInvY = false;
         guitarGain = 1.0f;
@@ -192,7 +196,7 @@ struct SysConfig {
         batCalFull = 4200.0f;
         batCalEmpty = 3300.0f;
         memset(wallpaperPath, 0, sizeof(wallpaperPath));
-        strncpy(wallpaperPath, "/themes/cyber_kawaii/wallpaper.bin", sizeof(wallpaperPath) - 1);
+        strncpy(wallpaperPath, "/themes/liquid_chrome/wallpaper.bin", sizeof(wallpaperPath) - 1);
         displayOrientation = 0;
     }
 };

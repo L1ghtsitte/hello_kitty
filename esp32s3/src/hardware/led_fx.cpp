@@ -80,15 +80,15 @@ void LedFx::renderFrame() {
 
         case LED_MODE_REACTIVE: {
             hueBase_ += (uint8_t)(energy * 40);
-            CRGB base = CHSV(hueBase_, 210, 90 + (int)(energy * 120));
+            /* chrome pulse: warm white body, silver edges */
+            CRGB base = CHSV(30, 18, 120 + (int)(energy * 130));
             for (int i = 0; i < count_; i++) {
                 CRGB c = base;
-                /* travelling pink pulse on each onset */
                 float w = flash_;
                 if (w > 0) {
                     float d = fabsf((float)i / count_ * 2.0f - 1.0f);
                     float g = (1.0f - d) * w;
-                    if (g > 0) c = c.lerp8(CRGB(255, 90, 160), (uint8_t)(g * 255));
+                    if (g > 0) c = c.lerp8(CRGB(255, 250, 240), (uint8_t)(g * 255));
                 }
                 leds[i] = c.nscale8(60 + (int)(rms * 190));
             }
@@ -103,9 +103,9 @@ void LedFx::renderFrame() {
                 float lit = (float)(i % (count_ / BAND_COUNT)) /
                             (float)(count_ / BAND_COUNT ? count_ / BAND_COUNT : 1);
                 uint8_t on = (lit < h) ? 1 : 0;
-                CRGB c = on ? CHSV(160 + bIdx * 12, 220, 200)
-                            : CRGB(10, 8, 22);
-                if (flash_ > 0.4f && v > 0.5f) c = CRGB(255, 240, 255);
+                CRGB c = on ? CHSV(35, 12, 220)          /* warm silver */
+                            : CRGB(12, 12, 14);
+                if (flash_ > 0.4f && v > 0.5f) c = CRGB(255, 250, 245);
                 leds[i] = c;
             }
             break;
@@ -130,14 +130,15 @@ void LedFx::renderFrame() {
         }
 
         case LED_MODE_NEON: {
+            /* liquid chrome sweep: alternating white / silver shimmer */
             float pulse = 0.5f + 0.5f * sinf(now * 0.008f);
             float a = 0.25f + pulse * 0.4f + rms * 0.6f;
             if (a > 1) a = 1;
             for (int i = 0; i < count_; i++) {
-                bool cyan = ((i / 3) & 1) == 0;
-                CRGB c = cyan ? CRGB(60, 235, 255) : CRGB(255, 70, 160);
+                bool bright = ((i / 3) & 1) == 0;
+                CRGB c = bright ? CRGB(255, 255, 255) : CRGB(150, 150, 160);
                 leds[i] = c.nscale8((uint8_t)(a * 255));
-                if (flash_ > 0.6f) leds[i] = CRGB(200, 255, 255);
+                if (flash_ > 0.6f) leds[i] = CRGB(255, 253, 250);
             }
             break;
         }
@@ -150,10 +151,11 @@ void LedFx::renderFrame() {
         }
 
         case LED_MODE_CALM: {
+            /* moonlight breathing: soft white, cool silver tail */
             float br = 0.25f + 0.35f * (0.5f + 0.5f * sinf(now * 0.0012f));
             for (int i = 0; i < count_; i++) {
                 uint8_t t = (uint8_t)((float)i / count_ * 255);
-                CRGB c = blend(CRGB(255, 105, 180), CRGB(150, 60, 200), t);
+                CRGB c = blend(CRGB(255, 255, 255), CRGB(120, 120, 130), t);
                 leds[i] = c.nscale8((uint8_t)(br * 255));
             }
             break;

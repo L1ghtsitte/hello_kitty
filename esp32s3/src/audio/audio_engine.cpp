@@ -406,6 +406,16 @@ void AudioEngine::prevTrack() {
     playFile(playlist_[playlistIdx_], true);
 }
 
+void AudioEngine::playPause() {
+    if (musicPlaying()) {
+        stopMusic();
+    } else if (!playlist_.empty()) {
+        if (playlistIdx_ < 0) playlistIdx_ = 0;
+        if (playlistIdx_ >= (int)playlist_.size()) playlistIdx_ = 0;
+        playFile(playlist_[playlistIdx_], true);
+    }
+}
+
 /* ---------------- samples ---------------- */
 bool AudioEngine::triggerSample(const String& path) {
     /* cached in an existing voice? restart it instantly */

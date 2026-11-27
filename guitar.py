@@ -21,20 +21,21 @@ CONFIG = {
     "body_thick": 45.0,             # дека Z = 0..45
     "body_bevel": 3.0,              # фаска кромок деки
     "body_outline_seg": 8,
-    # Правая половина контура (X>=0); левая зеркалится автоматически
+    # Правая половина контура (X>=0); левая зеркалится автоматически.
+    # Короткие массивные рога для рок-гитары: острие на (150, 285)
     "body_half": [
         (0.0, -165.0), (75.0, -158.0), (135.0, -125.0), (168.0, -65.0),
-        (165.0, 5.0), (140.0, 75.0), (122.0, 130.0), (145.0, 210.0),
-        (168.0, 310.0), (165.0, 395.0), (138.0, 355.0), (98.0, 255.0),
+        (165.0, 5.0), (140.0, 75.0), (122.0, 130.0), (143.0, 190.0),
+        (158.0, 245.0), (150.0, 285.0), (125.0, 262.0), (93.0, 232.0),
         (62.0, 192.0), (30.0, 175.0), (0.0, 175.0),
     ],
-    "horn_tip": (165.0, 395.0),     # острие рога (не скруглять)
+    "horn_tip": (150.0, 285.0),     # острие рога (не скруглять)
     "belly_cut": ((-100.0, -120.0), (40.0, 80.0), 8.0),  # зона и глубина скоса спинки
 
     # --- выборки в деке -------------------------------------------------------
     "neck_pocket": (57.2, 160.0, 235.0, 29.0),   # ширина, Y0, Y1, дно Z
     "pu_cavity": (86.0, 39.0, 25.0),             # размер и дно Z, центры в pickup_y
-    "screen_niche": (52.0, 32.0, 35.0),          # ниша экрана: размер и дно Z
+    "screen_niche": (32.0, 52.0, 35.0),          # ниша экрана: 32 по X, 52 по Y, дно Z
     "cavity": (82.0, 132.0, (96.0, 6.0), 34.0),  # темброблок: ширина, длина, центр, дно Z
     "cavity_rabbet": (6.0, 3.2),                 # ширина и глубина уступа крышки
     "knob_hole_r": 3.5,                          # Ø7 под валы ручек
@@ -52,9 +53,9 @@ CONFIG = {
 
     # --- экран ----------------------------------------------------------------
     "screen_pos": (-105.0, 45.0),
-    "bezel": (56.0, 36.0, 3.0),
-    "glass": (50.0, 30.0, 1.0),
-    "pcb": (52.0, 32.0, 1.6),
+    "bezel": (36.0, 56.0, 3.0),     # рамка: 36 по X, 56 по Y
+    "glass": (30.0, 50.0, 1.0),
+    "pcb": (32.0, 52.0, 1.6),
 
     # --- ручки, потенциометры, энкодер ----------------------------------------
     "knob_pos": ((105.0, 55.0), (118.0, 8.0), (105.0, -38.0)),
@@ -102,13 +103,13 @@ CONFIG = {
     "hs_thick": 15.0,
     "hs_face_z": 5.0,
     "hs_outline": [
-        (-21.5, 0), (-40, 35), (-38, 110), (-30, 165), (-15, 148), (0, 190),
-        (15, 148), (30, 165), (38, 110), (40, 35), (21.5, 0),
+        (-22, 0), (-42, 32), (-40, 105), (-32, 172), (-13, 142), (0, 205),
+        (13, 142), (32, 172), (40, 105), (42, 32), (22, 0),
     ],
-    "hs_tips": [(-30, 165), (0, 190), (30, 165)],
+    "hs_tips": [(-32, 172), (0, 205), (32, 172)],
     "hs_bevel": 1.0,
-    "truss_cover": (22.0, 36.0, 2.0),
-    "truss_cover_y": 24.0,
+    "truss_cover": (22.0, 28.0, 2.0),
+    "truss_cover_y": 32.0,
 
     # --- колки ----------------------------------------------------------------
     "tuner_post_x": 26.0,
@@ -162,7 +163,7 @@ CONFIG = {
     "jack_plate": (36.0, 20.0, 2.0),
     "jack_body": (30.0, 16.0, 16.0),
     "jack_z": 18.0,
-    "strap_pos": ((0.0, -155.0), (135.0, 345.0)),
+    "strap_pos": ((0.0, -155.0), (135.0, 248.0)),
     "strap_r": 6.0,
     "strap_h": 8.0,
 
@@ -424,8 +425,8 @@ def apply_bool(target, cutter, op='DIFFERENCE'):
         bpy.data.meshes.remove(me)
 
 
-def cutter_mesh(name, col, bm, frame=None):
-    return make_obj(name, bm, col, None, smooth=None, frame=frame)
+def cutter_mesh(name, col, bm, frame=None, origin=(0, 0, 0)):
+    return make_obj(name, bm, col, None, smooth=None, frame=frame, origin=origin)
 
 
 def cutter_box(name, col, sx, sy, sz, m=None):
@@ -567,9 +568,9 @@ def build_materials():
     n, l = m.node_tree.nodes, m.node_tree.links
     b = find_bsdf(m.node_tree)
     tc = n.new("ShaderNodeTexCoord")
-    wave = n.new("ShaderNodeTexWave")          # шкала тюнера: вертикальные штрихи
+    wave = n.new("ShaderNodeTexWave")          # шкала тюнера: штрихи поперёк длинной оси Y
     wave.wave_type = 'BANDS'
-    wave.bands_direction = 'X'
+    wave.bands_direction = 'Y'
     wave.inputs["Scale"].default_value = 7.0
     spectro = n.new("ShaderNodeTexNoise")      # спектрограмма
     spectro.inputs["Scale"].default_value = 11.0
@@ -753,11 +754,11 @@ def phillips_screw(name, col, mat, pos, head_r, head_h, shank_r, shank_h,
     bm = bmesh.new()
     bm_cyl(bm, head_r, head_h, m=T(0, 0, sgn * head_h / 2), seg=24)
     bm_cyl(bm, shank_r, shank_h, m=T(0, 0, -sgn * shank_h / 2), seg=16)
-    ob = make_obj(name, bm, col, mat, origin=(0, 0, 0), frame=frame, smooth=30.0)
+    ob = make_obj(name, bm, col, mat, origin=pos, frame=frame, smooth=30.0)
     cbm = bmesh.new()
     bm_box(cbm, head_r * 2.1, head_r * 0.36, head_h * 1.2, m=T(0, 0, sgn * head_h / 2))
     bm_box(cbm, head_r * 0.36, head_r * 2.1, head_h * 1.2, m=T(0, 0, sgn * head_h / 2))
-    cut = cutter_mesh(name + "_cut", col, cbm, frame=frame)
+    cut = cutter_mesh(name + "_cut", col, cbm, frame=frame, origin=pos)
     apply_bool(ob, cut)
     return ob
 
@@ -772,12 +773,14 @@ def hex_nut(bm, r, h, m=None, washer_r=0.0, washer_h=1.0):
 
 
 def strap_lock(name, col, pos):
-    """стрэплок-«грибок» с фетровой прокладкой"""
-    r, sh = CONFIG["strap_r"], CONFIG["strap_h"]
+    """держатель ремня: фетровая шайба + хромовая пята + штифт с головкой"""
     bm = bmesh.new()
-    bm_cyl(bm, 7.5, 1.0, m=T(0, 0, 0.5), seg=32)              # фетр
-    bm_cyl(bm, r * 0.55, sh - 2.5, m=T(0, 0, 1.0 + (sh - 2.5) / 2), seg=24)
-    bm_cyl(bm, r, 2.5, m=T(0, 0, sh - 1.25), seg=32, r2=r * 0.85)
+    bm_cyl(bm, 8.0, 1.0, m=T(0, 0, 0.5), seg=32)              # фетровая прокладка
+    bm_cyl(bm, 6.5, 1.6, m=T(0, 0, 1.8), seg=32)              # хромовая пята
+    bm_cyl(bm, 3.0, 5.0, m=T(0, 0, 4.1), seg=24)              # штифт
+    bm_cyl(bm, 4.6, 2.4, m=T(0, 0, 7.8), seg=32, r2=3.2)      # головка-грибок
+    bm_sphere(bm, 3.2, m=T(0, 0, 9.0)
+              @ Matrix.Diagonal((1.0, 1.0, 0.55, 1.0)), u=24, v=10)   # купол
     ob = make_obj(name, bm, col, None, origin=pos, smooth=None)
     ob.data.materials.append(M["Felt"])
     ob.data.materials.append(M["Chrome"])
@@ -829,8 +832,7 @@ def build_body():
     c = CONFIG
     h = c["body_thick"]
     outline = full_body_outline()
-    tip = c["horn_tip"]
-    sharp = tip_indices(outline, [tip, (-tip[0], tip[1])])
+    sharp = set()        # рога закруглённые: сплайн сглаживает острие сам
     bm = extrude_outline(outline, sharp, 0.0, h,
                          bevel=c["body_bevel"], seg=c["body_outline_seg"], bevel_seg=3)
     body = make_obj("GTR_Body_Ash", bm, COLS["Body"], M["Ash"], smooth=40.0)
@@ -1196,7 +1198,8 @@ def build_neck():
         cbm = bmesh.new()
         bm_box(cbm, 6.4, 1.0, 1.2, m=T(0, 0, -2.6))
         bm_box(cbm, 1.0, 6.4, 1.2, m=T(0, 0, -2.6))
-        apply_bool(bolt, cutter_mesh("GTR_Cut", COLS["Neck"], cbm))
+        apply_bool(bolt, cutter_mesh("GTR_Cut", COLS["Neck"], cbm,
+                                     origin=(bx, by, 0.0)))
 
 
 # ----------------------------------------------------------------------------
@@ -1302,6 +1305,26 @@ def build_headstock():
                        (0, 0, 0), 1.2, 0.8, 0.8, 2.0,
                        frame=HS @ T(sx * 6.0, c["truss_cover_y"] - 14.0,
                                     c["hs_face_z"] + tt))
+    # неоновая окантовка «короны»: пластина по контуру минус уменьшенный контур
+    sc_in = 0.82
+    inner = [(x * sc_in, y * sc_in) for x, y in c["hs_outline"]]
+    inner_tips = [(x * sc_in, y * sc_in) for x, y in c["hs_tips"]]
+    bm = extrude_outline(c["hs_outline"], tip_indices(c["hs_outline"], c["hs_tips"]),
+                         c["hs_face_z"] + 0.05, c["hs_face_z"] + 1.05)
+    trim = make_obj("GTR_Headstock_Trim", bm, COLS["Headstock"], M["Neon"],
+                    frame=HS, smooth=40.0)
+    bm = extrude_outline(inner, tip_indices(inner, inner_tips),
+                         c["hs_face_z"] - 1.0, c["hs_face_z"] + 2.0)
+    apply_bool(trim, cutter_mesh("GTR_Cut", COLS["Headstock"], bm, frame=HS))
+    # струнодержатель за порожком с двумя микровинтами
+    bm = bmesh.new()
+    bm_box(bm, 30.0, 5.0, 2.5, m=T(0, 12.0, c["hs_face_z"] + 1.25), r=1.0)
+    make_obj("GTR_String_Retainer", bm, COLS["Headstock"], M["BlackChrome"],
+             frame=HS, smooth=30.0)
+    for i, sx in enumerate((-1, 1), start=1):
+        phillips_screw(f"GTR_Retainer_Screw_{i}", COLS["Headstock"], M["Chrome"],
+                       (0, 0, 0), 1.1, 0.8, 0.8, 2.0,
+                       frame=HS @ T(sx * 11.0, 12.0, c["hs_face_z"] + 2.5))
 
 
 def bm_bow_wing(bm, s, hub_x, c):
@@ -1574,6 +1597,59 @@ def build_straps():
 # ----------------------------------------------------------------------------
 #  Превью: 2 камеры с TRACK_TO, 4 источника света, композитор, world
 # ----------------------------------------------------------------------------
+def compositor_tree(sc):
+    """дерево композитора: scene.node_tree (до 4.3) или
+    scene.compositing_node_group (4.4+); None если API недоступен"""
+    try:
+        sc.use_nodes = True
+        return sc.node_tree
+    except AttributeError:
+        pass
+    ng = getattr(sc, "compositing_node_group", None)
+    if ng is None:
+        ng = bpy.data.node_groups.new("GTR_Composite", 'CompositorNodeTree')
+        sc.compositing_node_group = ng
+    return ng
+
+
+def setup_compositor(sc):
+    nt = compositor_tree(sc)
+    if nt is None:
+        return
+    nt.nodes.clear()
+    rl = nt.nodes.new('CompositorNodeRLayers')
+    glare = nt.nodes.new('CompositorNodeGlare')
+    try:
+        glare.glare_type = 'BLOOM'
+    except TypeError:
+        glare.glare_type = 'FOG_GLOW'
+    glare.threshold = 1.0
+    glare.size = 7
+    glare.mix = -0.2
+    nt.links.new(rl.outputs["Image"], glare.inputs["Image"])
+    if getattr(sc, "compositing_node_group", None) is nt:
+        # новый API (4.4+): терминал — Group Output, а интерфейс группы
+        # обязан содержать выходной сокет, иначе нода остаётся без входов
+        try:
+            already = any(getattr(sk, "name", "") == "Image"
+                          and getattr(sk, "in_out", "") == 'OUTPUT'
+                          for sk in nt.interface.items_tree)
+            if not already:
+                nt.interface.new_socket("Image", in_out='OUTPUT',
+                                        socket_type='NodeSocketColor')
+        except Exception:
+            pass
+        out_nd = nt.nodes.new('NodeGroupOutput')
+        try:
+            nt.links.new(glare.outputs["Image"], out_nd.inputs["Image"])
+        except (KeyError, IndexError, RuntimeError):
+            nt.links.new(glare.outputs["Image"], out_nd.inputs[0])
+    else:
+        # старый API (<=4.3): терминал — Composite
+        comp = nt.nodes.new('CompositorNodeComposite')
+        nt.links.new(glare.outputs["Image"], comp.inputs["Image"])
+
+
 def build_preview():
     sc = bpy.context.scene
     tgt = make_empty("GTR_Cam_Target", COLS["Electronics"], loc=(0.0, 0.38, 0.03))
@@ -1646,21 +1722,10 @@ def build_preview():
         sc.render.engine = 'BLENDER_EEVEE'
     sc.render.resolution_x = 1920
     sc.render.resolution_y = 1080
-    sc.use_nodes = True
-    nt = sc.node_tree
-    nt.nodes.clear()
-    rl = nt.nodes.new('CompositorNodeRLayers')
-    glare = nt.nodes.new('CompositorNodeGlare')
     try:
-        glare.glare_type = 'BLOOM'
-    except TypeError:
-        glare.glare_type = 'FOG_GLOW'
-    glare.threshold = 1.0
-    glare.size = 7
-    glare.mix = -0.2
-    comp = nt.nodes.new('CompositorNodeComposite')
-    nt.links.new(rl.outputs["Image"], glare.inputs["Image"])
-    nt.links.new(glare.outputs["Image"], comp.inputs["Image"])
+        setup_compositor(sc)
+    except Exception:
+        pass                       # без bloom модель собирается дальше
     try:
         sc.view_settings.view_transform = 'AgX'
         sc.view_settings.look = 'AgX - Medium High Contrast'

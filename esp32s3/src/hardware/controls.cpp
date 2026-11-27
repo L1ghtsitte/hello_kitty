@@ -122,15 +122,18 @@ void taskControls(void* arg) {
             c->encBtnHold_.store(0);
         }
 
-        /* external footswitch: each press toggles the killswitch latch */
+        /* external footswitch: latch toggle, or a plain game action while
+           an Arcade mode runs (games read extClick() themselves) */
         bool ext = digitalRead(PIN_EXT_BTN) == LOW;
         if (ext != extPrev && (now - extDebMs) > 30) {
             extDebMs = now;
             extPrev = ext;
             if (ext) {
-                c->toggleLatch();
                 c->extClicks_.fetch_add(1);
-                if (c->extHandler_) c->extHandler_(c->killLatched_.load());
+                if (!c->extGame_.load()) {
+                    c->toggleLatch();
+                    if (c->extHandler_) c->extHandler_(c->killLatched_.load());
+                }
             }
         }
 

@@ -67,11 +67,19 @@ bool StorageManager::ensureTree() {
     if (!exists(path(FILE_SCORE))) {
         saveScore(0);
     }
+    if (!exists(path(FILE_RECORDS))) {
+        writeStringToFile(path(FILE_RECORDS), "{\"avatar_best\":0,\"runner_easy\":0,\"runner_normal\":0,\"runner_brutal\":0,\"rhythm_best\":0}");
+    }
     if (!exists(path(FILE_LOGS))) {
         writeStringToFile(path(FILE_LOGS), "");
     }
     if (!exists(path("/system/locales/en.json"))) {
         writeStringToFile(path("/system/locales/en.json"), String(ENGLISH_LOCALE_JSON));
+    }
+    if (!exists(path("/themes/liquid_chrome/theme.json"))) {
+        mkdirs(path("/themes/liquid_chrome"));
+        writeStringToFile(path("/themes/liquid_chrome/theme.json"),
+            "{\"name\":\"Liquid Chrome\",\"colors\":{\"background\":\"#000000\",\"card\":\"#1a1a1a\",\"text\":\"#ffffff\",\"dim\":\"#a0a0a0\",\"accent\":\"#c0c0c0\",\"accent2\":\"#e0e0e0\",\"warning\":\"#ffffff\"}}");
     }
     if (!exists(path("/themes/cyber_kawaii/theme.json"))) {
         mkdirs(path("/themes/cyber_kawaii"));
@@ -191,6 +199,7 @@ void StorageManager::configToJson(JsonDocument& doc) {
     doc["bt"]["name"] = cfg_.btName;
     doc["screen"]["brightness"] = cfg_.brightness;
     doc["screen"]["rotation"] = cfg_.rotation;
+    doc["screen"]["sleepSec"] = cfg_.sleepTimeoutSec;
     doc["screen"]["language"] = cfg_.language;
     doc["screen"]["theme"] = cfg_.themeProfile;
     doc["screen"]["wallpaper"] = cfg_.wallpaperPath;
@@ -225,9 +234,10 @@ void StorageManager::configFromJson(JsonDocument& doc) {
     cfg_.brightness = doc["screen"]["brightness"] | 200;
     cfg_.rotation = doc["screen"]["rotation"] | 0;
     strlcpy(cfg_.language, doc["screen"]["language"] | "en", sizeof(cfg_.language));
-    strlcpy(cfg_.themeProfile, doc["screen"]["theme"] | "cyber_kawaii", sizeof(cfg_.themeProfile));
-    strlcpy(cfg_.wallpaperPath, doc["screen"]["wallpaper"] | "/themes/cyber_kawaii/wallpaper.bin", sizeof(cfg_.wallpaperPath));
+    strlcpy(cfg_.themeProfile, doc["screen"]["theme"] | "liquid_chrome", sizeof(cfg_.themeProfile));
+    strlcpy(cfg_.wallpaperPath, doc["screen"]["wallpaper"] | "/themes/liquid_chrome/wallpaper.bin", sizeof(cfg_.wallpaperPath));
     cfg_.displayOrientation = doc["screen"]["orientation"] | 0;
+    cfg_.sleepTimeoutSec = doc["screen"]["sleepSec"] | 0;
     cfg_.guitarGain = doc["guitar"]["gain"] | 1.0f;
     cfg_.gate = doc["guitar"]["gate"] | 0.02f;
     cfg_.rageThresh = doc["guitar"]["rageThresh"] | 0.45f;
