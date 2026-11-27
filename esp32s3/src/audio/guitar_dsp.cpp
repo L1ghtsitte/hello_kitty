@@ -87,7 +87,7 @@ void GuitarDSP::processChunk() {
 
     /* slow DC tracker keeps the 1.65 V bias centered */
     dcEst_ += ((float)raw - dcEst_) * 0.0005f;
-    float s = ((float)raw - dcEst_) / 2048.0f * gain_.load();
+    float s = ((float)raw - dcEst_) / 2048.0f * gain_.load() * agcGain_.load();
     if (s > 4.0f) s = 4.0f;
     if (s < -4.0f) s = -4.0f;
 
@@ -108,7 +108,7 @@ void GuitarDSP::processChunk() {
     if (rms16Cnt_ < 64) rms16Cnt_++;
 
     uint32_t now = millis();
-    float gateLvl = 0.02f;
+    float gateLvl = gate_.load();
     if (envFast_ > gateLvl && envFast_ > envSlow_ * 1.45f &&
         (now - lastOnsetMs_) > 60) {
         lastOnsetMs_ = now;
@@ -235,13 +235,54 @@ void GuitarDSP::processBands() {
 /* Publish thread-safe snapshot                                        */
 /* ------------------------------------------------------------------ */
 void GuitarDSP::publish() {
-    float gate = 0.025f;
+    float gate = gate_.load();
+
+    /* AGC: track the average active envelope (~8 s window) and steer the
+       extra gain so quiet fingerpicking and heavy chugs land in the same
+       analysis range. Slew is limited to avoid pumping. */
+    if (agcEnabled_.load() && envFast_ > gate * 1.5f && envFast_ > 0.02f) {
+        agcAvg_ += (envFast_ - agcAvg_) * 0.0008f;
+        if (agcAvg_ > 0.004f) {
+            float want = 0.22f / agcAvg_;
+            if (want < 0.25f) want = 0.25f;
+            if (want > 12.0f) want = 12.0f;
+            float g = agcGain_.load();
+            g += (want - g) * 0.0006f;
+            if (g < 0.25f) g = 0.25f;
+            if (g > 12.0f) g = 12.0f;
+            agcGain_.store(g);
+        }
+    } else if (!agcEnabled_.load()) {
+        agcGain_.store(1.0f);
+    }
+
+    /* noise-floor calibration: track the minimum envelope for 1.5 s */
+    if (calibActive_.load()) {
+        float v = envFast_ < calibFloor_ ? envFast_ : calibFloor_;
+        calibFloor_ = v;
+        if (millis() - calibT0_ > 1500) {
+            float g = calibFloor_ * 2.5f;
+            if (g < 0.008f) g = 0.008f;
+            if (g > 0.15f) g = 0.15f;
+            gate_.store(g);
+            calibResult_.store(g);
+            calibActive_.store(false);
+        }
+    }
 
     if (envFast_ > gate * 1.5f) live_.env += (envFast_ - live_.env) * 0.4f;
     else live_.env += (envFast_ - live_.env) * 0.1f;
     if (live_.env < 0) live_.env = 0;
     if (live_.env > 1) live_.env = 1;
     live_.rms = envFast_;
+
+    /* peak: max |sample| across the analysis window tail */
+    float pk = 0;
+    for (int i = DSP_YIN_WINDOW - 64; i < DSP_YIN_WINDOW; i++) {
+        float a = fabsf(window_[i]);
+        if (a > pk) pk = a;
+    }
+    live_.peak = pk > 1 ? 1 : pk;
 
     if (pitchHold_ > 0 && lastPitch_ > 0) {
         pitchHold_--;
@@ -284,6 +325,13 @@ void GuitarDSP::publish() {
     if (pubMutex_) xSemaphoreTake(pubMutex_, portMAX_DELAY);
     pub_ = live_;
     if (pubMutex_) xSemaphoreGive(pubMutex_);
+}
+
+void GuitarDSP::startNoiseCalibrate() {
+    calibFloor_ = 1e9f;
+    calibT0_ = millis();
+    calibResult_.store(-1.0f);
+    calibActive_.store(true);
 }
 
 GuitarSnapshot GuitarDSP::snapshot() {

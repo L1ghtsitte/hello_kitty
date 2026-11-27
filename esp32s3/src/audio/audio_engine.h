@@ -55,6 +55,12 @@ public:
     bool triggerSample(const String& path);
     bool sampleLoading() const { return sampleLoadBusy_; }
 
+    /* Built-in synthesized sample pads: play right after flashing with an
+       empty SD card. Index: 0 kick, 1 snare, 2 hat, 3 open hat, 4 tom,
+       5 clap, 6 zap, 7 riser. Two concurrent pad voices. */
+    bool playSynthPad(uint8_t idx);
+    static const char* synthPadName(uint8_t idx);
+
     /* Tiny synth (BLE MIDI / game overdrive voice) */
     void synthNoteOn(uint8_t note, uint8_t velocity);
     void synthNoteOff(uint8_t note);
@@ -65,6 +71,16 @@ public:
     bool metroRunning() const { return metroOn_; }
     void metroSetBpm(float bpm) { metroBpm_.store(bpm); }
     float metroBpm() const { return metroBpm_.load(); }
+
+    /* Synthesized drum engine for the Rhythm trainer (kick / snare / hat
+       pattern rendered inside the Core-1 mixer). Acts as the master beat
+       clock: visuals read drumsPosMs() / drumBeatPhase() for perfect
+       note-track sync. */
+    void drumsStart(float bpm, uint8_t pattern = 0);
+    void drumsStop();
+    bool drumsRunning() const { return drumsOn_; }
+    uint32_t drumsPosMs() const { return drumsPosMs_.load(); }   /* ms since start */
+    float drumBeatPhase() const { return drumPhase_.load(); }    /* 0..1 inside beat */
 
     /* Volumes 0..1 */
     void setVolumes(float master, float music, float sfx, float synth);
@@ -121,6 +137,15 @@ private:
     String sfxReqPath_;
     volatile bool sfxReqPending_ = false;
 
+    /* synthesized pad voices */
+    struct PadVoice {
+        uint8_t type = 255;      /* 255 = idle */
+        float t = 1.0f;          /* normalized voice time */
+        float phase = 0;
+        uint32_t seed = 0;
+    };
+    PadVoice pads_[2];
+
     /* synth voices */
     struct SynthVoice {
         bool active = false;
@@ -141,6 +166,22 @@ private:
     float clickEnv_ = 0;
     bool clickActive_ = false;
     bool clickAccent_ = false;
+
+    /* drum engine */
+    std::atomic<bool> drumsOn_{false};
+    std::atomic<float> drumsBpm_{120};
+    std::atomic<uint32_t> drumsPosMs_{0};
+    std::atomic<float> drumPhase_{0};
+    uint8_t drumPattern_ = 0;
+    uint32_t drumPos_ = 0;          /* sample position inside beat */
+    uint32_t drumLen_ = 22050;      /* samples per beat */
+    uint32_t drumTotal_ = 0;        /* samples since start */
+    uint8_t drumBeatIdx_ = 0;
+    /* voices */
+    float kickPhase_ = 0, kickEnv_ = 0, kickT_ = 1;
+    float snareT_ = 1, snareNoise_ = 0;
+    float hatT_ = 1;
+    uint32_t drumNoise_ = 0x1234567;
 
     /* output snapshot for the spectrum analyzer */
     int16_t specBuf_[AUDIO_MIX_FRAMES];

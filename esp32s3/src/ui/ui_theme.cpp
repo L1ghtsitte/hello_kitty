@@ -11,22 +11,65 @@ using gfx::Gfx;
 /* ================================================================== */
 /* Widget factory                                                      */
 /* ================================================================== */
+/* 1 px bevel edge overlay (never intercepts clicks) */
+static lv_obj_t* bevelEdge(lv_obj_t* parent, int x, int y, int w, int h,
+                           uint32_t col, lv_opa_t opa) {
+    lv_obj_t* l = lv_obj_create(parent);
+    lv_obj_remove_style_all(l);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_set_size(l, w, h);
+    lv_obj_set_style_bg_color(l, lv_color_hex(col), 0);
+    lv_obj_set_style_bg_opa(l, opa, 0);
+    lv_obj_set_style_radius(l, 0, 0);
+    lv_obj_set_style_border_width(l, 0, 0);
+    lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    return l;
+}
+
+lv_obj_t* metalCap(lv_obj_t* parent, int w, int h, lv_opa_t opa) {
+    lv_obj_t* cap = lv_obj_create(parent);
+    lv_obj_remove_style_all(cap);
+    lv_obj_set_size(cap, w, h);
+    /* silver polishing gradient: #C0C0C0 -> #2A2A2A */
+    lv_obj_set_style_bg_color(cap, lv_color_hex(0xC0C0C0), 0);
+    lv_obj_set_style_bg_grad_color(cap, lv_color_hex(0x2A2A2A), 0);
+    lv_obj_set_style_bg_grad_dir(cap, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(cap, opa, 0);
+    lv_obj_set_style_radius(cap, h / 2, 0);
+    lv_obj_set_style_border_width(cap, 0, 0);
+    lv_obj_clear_flag(cap, LV_OBJ_FLAG_CLICKABLE);
+    return cap;
+}
+
 lv_obj_t* card(lv_obj_t* parent, int w, int h, int radius) {
     lv_obj_t* c = lv_obj_create(parent);
     lv_obj_remove_style_all(c);
     lv_obj_set_size(c, w, h);
-    lv_obj_set_style_bg_color(c, CARD(), 0);
+    /* brushed metal body: #2A2A2A -> #1A1A1A */
+    lv_obj_set_style_bg_color(c, CARD_HI(), 0);
     lv_obj_set_style_bg_grad_color(c, lv_color_hex(0x111111), 0);
     lv_obj_set_style_bg_grad_dir(c, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(c, radius, 0);
     lv_obj_set_style_border_width(c, 1, 0);
     lv_obj_set_style_border_color(c, lv_color_hex(0x4A4A4A), 0);
-    /* top metal glint */
     lv_obj_set_style_shadow_color(c, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_width(c, 10, 0);
-    lv_obj_set_style_shadow_opa(c, LV_OPA_60, 0);
+    lv_obj_set_style_shadow_width(c, 12, 0);
+    lv_obj_set_style_shadow_opa(c, LV_OPA_70, 0);
     lv_obj_set_style_pad_all(c, 0, 0);
+
+    int r = radius < 4 ? 4 : radius;
+    /* polished bevel: 1 px #E0E0E0 highlights on the top and left */
+    bevelEdge(c, r, 1, w - 2 * r, 1, 0xE0E0E0, LV_OPA_50);
+    bevelEdge(c, 1, r + 1, 1, h - r - 3, 0xE0E0E0, LV_OPA_30);
+    /* soft black shade on the bottom and right */
+    bevelEdge(c, r, h - 2, w - 2 * r, 1, 0x000000, LV_OPA_70);
+    bevelEdge(c, w - 2, r + 1, 1, h - r - 3, 0x000000, LV_OPA_40);
+
+    /* chrome cap strip under the top bevel */
+    lv_obj_t* cap = metalCap(c, w - 2 * r - 8, 2);
+    lv_obj_set_pos(cap, r + 4, 2);
+
     return c;
 }
 
@@ -172,7 +215,7 @@ static void iconBase(Gfx& g) {
     const int R = 16;
     for (int y = 0; y < ISZ; y++) {
         float t = (float)y / (ISZ - 1);
-        uint16_t c = gfx::mix(0x2E2E2E, 0x0E0E0E, t);
+        uint16_t c = gfx::mix(gfx::lv565(0x2E2E2E), gfx::lv565(0x0E0E0E), t);
         int fromTop = y - 0;
         int fromBottom = (ISZ - 1) - y;
         int d = fromTop < fromBottom ? fromTop : fromBottom;
@@ -184,7 +227,7 @@ static void iconBase(Gfx& g) {
     for (int y = 2; y < 20; y++) {
         float f = 1.0f - fabsf((float)(y - 6) / 14.0f);
         if (f <= 0) continue;
-        uint16_t c = gfx::mix(0x303030, 0x555555, f * 0.8f);
+        uint16_t c = gfx::mix(gfx::lv565(0x303030), gfx::lv565(0x555555), f * 0.8f);
         for (int x = 3; x <= ISZ - 4; x++) {
             uint16_t o = g.get(x, y);
             g.px(x, y, gfx::mix(o, c, 0.7f));

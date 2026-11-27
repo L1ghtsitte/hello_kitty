@@ -67,9 +67,11 @@ void LedFx::renderFrame() {
     float energy = rms;
     for (int i = 0; i < BAND_COUNT; i++) energy += bands[i] * 0.05f;
 
-    /* battery protection: dim hard when critical */
+    /* battery protection: ECO caps the strip at 30 % so the MT3608 boost
+       survives flash bursts; critical still blacks out */
     uint8_t cap = 255;
     if (battery.critical()) cap = 30;
+    else if (battery.eco()) cap = 76;
     else if (battery.low()) cap = 120;
     FastLED.setBrightness(brightness_ < cap ? brightness_ : cap);
 

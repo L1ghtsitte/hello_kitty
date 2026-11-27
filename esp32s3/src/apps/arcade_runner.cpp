@@ -1,9 +1,10 @@
 /**
  * Arcade mode 2: Riff Runner / Cyber-Dodge.
- * Guitar-only controls: low notes / palm-mute chug = duck,
- * high notes / bends = jump, sharp pick attack = sound-wave shot.
- * Chrome-runner through an endless neon-silver corridor, spheres to
- * collect, barriers to jump, drones to duck, walls to blast.
+ * Guitar-only controls (plus footswitch / touch fallback):
+ *   low notes / palm-mute chug = duck under laser gates,
+ *   high notes / bends = jump over ground spikes,
+ *   sharp pick attack = sound-wave shot that shatters chrome monoliths.
+ * Synthwave perspective grid parallax, ramping speed, runner_best.
  */
 #include "arcade_common.h"
 #include "ui_desktop.h"
@@ -21,21 +22,26 @@ using gfx::Gfx;
 
 /* ---------------- world layout ---------------- */
 static const int HUD_H = 22;
-static const int GROUND_Y = 238;         /* playfield floor */
+static const int GROUND_Y = 238;
 static const int PX = 44;                /* player x */
+static const int HY = 100;               /* synthwave horizon */
 
-enum ObType : uint8_t { OB_BARRIER = 0, OB_DRONE, OB_WALL, OB_SPHERE };
+enum ObType : uint8_t {
+    OB_SPIKES = 0,     /* ground spikes: jump over */
+    OB_LASER,          /* overhead laser gate: duck under */
+    OB_MONOLITH,       /* chrome monolith: blast it with a sound wave */
+    OB_SPHERE          /* collectible */
+};
 
 struct Obstacle {
     bool used = false;
-    ObType type = OB_BARRIER;
+    ObType type = OB_SPIKES;
     float x = 0, y = 0;
     int w = 0, h = 0;
+    uint8_t hp = 1;
 };
 struct Wave { bool used = false; float x = 0, y = 0, r = 2; };
 struct Debris { bool used = false; float x, y, vx, vy; uint8_t life; };
-
-static void drawGlitchFx();
 
 static lv_obj_t* scr_ = nullptr;
 static lv_obj_t* canvas_ = nullptr;
@@ -56,14 +62,22 @@ static int spawnCountdown_ = 60;
 static uint32_t lastShotMs_ = 0;
 static uint32_t deathMs_ = 0;
 static int shakeX_ = 0;
-static int bestKeyInt_ = 0;
+
+/* jump feel: coyote time + input buffer */
+static uint32_t lastGroundedMs_ = 0;
+static uint32_t bufferedJumpMs_ = 0;
 
 static Obstacle obs_[10];
 static Wave waves_[3];
 static Debris debris_[16];
 static float trailX_[6], trailY_[6];
 
-static float mult_ = 1.0f;
+/* synthwave starfield (fixed seeds, drawn with slow drift) */
+struct Star { uint8_t x, y, tw; };
+static Star stars_[26];
+static bool starsInit_ = false;
+
+static void drawGlitchFx();
 
 /* ---------------- helpers ---------------- */
 static void spawnDebris(float x, float y, int n) {
@@ -92,12 +106,21 @@ static void resetGame() {
     runFrames_ = 0;
     spawnCountdown_ = 60;
     lastShotMs_ = 0;
+    lastGroundedMs_ = millis();
+    bufferedJumpMs_ = 0;
     rs_ = RS_RUN;
     for (int i = 0; i < 6; i++) { trailX_[i] = PX; trailY_[i] = py_; }
 }
 
 static void manualJump() {
-    if (rs_ == RS_RUN && py_ >= GROUND_Y - 10 && !duck_) vy_ = -8.2f;
+    if (rs_ != RS_RUN) return;
+    bool grounded = py_ >= GROUND_Y - 10 && !duck_;
+    if (grounded) {
+        vy_ = -8.2f;
+        lastGroundedMs_ = 0;
+    } else {
+        bufferedJumpMs_ = millis();   /* jump buffer: fire on landing */
+    }
 }
 
 static void spawnObstacle() {
@@ -106,39 +129,51 @@ static void spawnObstacle() {
         if (o.used) continue;
         uint32_t r = esp_random() % 100;
         uint8_t diff = difficulty();
-        /* brutal: more walls, easy: fewer */
-        if (r < 40) {                        /* barrier: jump it */
-            o.type = OB_BARRIER;
-            o.w = 16;
-            o.h = 26;
+        if (r < 38) {                        /* ground spikes: jump */
+            o.type = OB_SPIKES;
+            o.w = 26;
+            o.h = 22;
             o.x = 244;
             o.y = GROUND_Y - o.h;
-        } else if (r < 70) {                 /* drone: duck under it */
-            o.type = OB_DRONE;
-            o.w = 18;
-            o.h = 12;
+            o.hp = 255;                      /* indestructible */
+        } else if (r < 64) {                 /* laser gate: duck */
+            o.type = OB_LASER;
+            o.w = 26;
+            o.h = 0;                         /* hitbox computed vertically */
             o.x = 244;
-            o.y = 196 + (esp_random() % 22);
-        } else if (r < 70 + (diff == DIFF_BRUTAL ? 16 : (diff == DIFF_EASY ? 6 : 11))) {
-            o.type = OB_WALL;                /* must shoot it */
-            o.w = 14;
-            o.h = 58;
+            o.y = HUD_H;
+            o.hp = 1;                        /* emitter can be shot out */
+        } else if (r < 64 + (diff == DIFF_BRUTAL ? 16 : (diff == DIFF_EASY ? 6 : 11))) {
+            o.type = OB_MONOLITH;            /* must blast it */
+            o.w = 22;
+            o.h = 62;
             o.x = 244;
             o.y = GROUND_Y - o.h;
+            o.hp = 1;
         } else {                             /* sphere: collect */
             o.type = OB_SPHERE;
             o.w = 12;
             o.h = 12;
             o.x = 244;
             o.y = (esp_random() % 2) ? 150 : 190;
+            o.hp = 255;
         }
         o.used = true;
         return;
     }
 }
 
-static bool hitTest(float ax, float ay, int aw, int ah, const Obstacle& o) {
-    return ax + aw > o.x && ax < o.x + o.w && ay + ah > o.y && ay < o.y + o.h;
+/* laser gate hitbox: the full hanging column + beam band */
+static bool laserBox(const Obstacle& o, int& x0, int& y0, int& x1, int& y1) {
+    x0 = (int)o.x;
+    y0 = HUD_H;
+    x1 = x0 + o.w;
+    y1 = 220;                    /* beam band bottom; standing body enters it */
+    return true;
+}
+
+static bool hitBox(float ax, float ay, int aw, int ah, int x0, int y0, int x1, int y1) {
+    return ax + aw > x0 && ax < x1 && ay + ah > y0 && ay < y1;
 }
 
 static void gameOver() {
@@ -149,7 +184,7 @@ static void gameOver() {
     saveBest("runner_best", (int)score_);
 }
 
-/* ---------------- guitar controls ---------------- */
+/* ---------------- guitar + fallback controls ---------------- */
 static void readControls(const GuitarSnapshot& s, uint32_t now) {
     SysConfig c = storage.getConfig();
 
@@ -163,10 +198,26 @@ static void readControls(const GuitarSnapshot& s, uint32_t now) {
     int32_t enc = controls.takeEncoderSteps();
     if (enc != 0) wantJump = true;
 
-    if (wantJump && py_ >= GROUND_Y - 10 && !duck_) {
-        vy_ = -8.2f;
+    bool grounded = py_ >= GROUND_Y - 10 && !duck_;
+    if (grounded) lastGroundedMs_ = now;
+
+    if (wantJump) {
+        if (grounded || now - lastGroundedMs_ < 80) {   /* coyote time */
+            vy_ = -8.2f;
+            lastGroundedMs_ = 0;
+        } else {
+            bufferedJumpMs_ = now;                       /* input buffer */
+        }
     }
     duck_ = wantDuck && py_ >= GROUND_Y - 10;
+
+    /* landing fires a buffered jump */
+    if (!grounded && py_ >= GROUND_Y - 10 && vy_ > 0 &&
+        bufferedJumpMs_ && now - bufferedJumpMs_ < 120) {
+        vy_ = -8.2f;
+        bufferedJumpMs_ = 0;
+    }
+    if (py_ >= GROUND_Y - 10) bufferedJumpMs_ = 0;
 
     /* sharp attack -> sound wave */
     if (dsp.takeOnset() && now - lastShotMs_ > 280) {
@@ -191,8 +242,8 @@ static void stepGame(uint32_t now) {
     /* player physics */
     vy_ += 0.45f;
     py_ += vy_;
-    if (py_ > GROUND_Y - (duck_ ? 6 : 9)) {
-        py_ = GROUND_Y - (duck_ ? 6 : 9);
+    if (py_ > GROUND_Y - (duck_ ? 7 : 9)) {
+        py_ = GROUND_Y - (duck_ ? 7 : 9);
         vy_ = 0;
     }
     if (py_ < 40) { py_ = 40; vy_ = 0; }
@@ -212,49 +263,41 @@ static void stepGame(uint32_t now) {
         spawnCountdown_ = (int)((95 + esp_random() % 60) / dm);
     }
 
+    /* player hitbox */
+    int ph = duck_ ? 8 : 18;
+    int pw = 14;
+    float pyy = py_ - ph - (duck_ ? 1 : 0);
+
     /* obstacles */
     for (int i = 0; i < 10; i++) {
         Obstacle& o = obs_[i];
         if (!o.used) continue;
-        o.x -= speed_ * (o.type == OB_DRONE ? 1.2f : 1.0f);
-        if (o.x < -30) { o.used = false; continue; }
-
-        int pw = 14, ph = duck_ ? 10 : 18;
-        float pyy = py_ - ph;
+        o.x -= speed_ * 1.0f;
+        if (o.x < -40) { o.used = false; continue; }
 
         if (o.type == OB_SPHERE) {
-            if (hitTest(PX - 6, pyy, pw + 6, ph, o)) {
+            if (hitBox(PX - 6, pyy, pw + 6, ph, (int)o.x, (int)o.y, (int)o.x + o.w, (int)o.y + o.h)) {
                 o.used = false;
                 score_ += 25;
                 spawnDebris(o.x + 6, o.y + 6, 6);
             }
             continue;
         }
-        if (hitTest(PX, pyy, pw, ph, o)) {
-            if (o.type == OB_WALL) {
-                /* wall only breaks to a sound wave */
-                bool broke = false;
-                for (int k = 0; k < 3; k++) {
-                    Wave& w = waves_[k];
-                    if (w.used && fabsf(w.x - (o.x + o.w / 2)) < w.r + 10 &&
-                        fabsf(w.y - (o.y + o.h / 2)) < w.r + 30) {
-                        o.used = false;
-                        w.used = false;
-                        broke = true;
-                        score_ += 15;
-                        spawnDebris(o.x + o.w / 2, o.y + o.h / 2, 10);
-                        break;
-                    }
-                }
-                if (!broke) { gameOver(); return; }
-            } else {
-                gameOver();
-                return;
-            }
+
+        int x0, y0, x1, y1;
+        if (o.type == OB_LASER) {
+            laserBox(o, x0, y0, x1, y1);
+        } else {
+            x0 = (int)o.x; y0 = (int)o.y;
+            x1 = x0 + o.w; y1 = y0 + o.h;
+        }
+        if (hitBox(PX, pyy, pw, ph, x0, y0, x1, y1)) {
+            gameOver();
+            return;
         }
     }
 
-    /* waves fly right */
+    /* sound waves fly right; they shatter monoliths and laser emitters */
     for (int i = 0; i < 3; i++) {
         Wave& w = waves_[i];
         if (!w.used) continue;
@@ -263,13 +306,15 @@ static void stepGame(uint32_t now) {
         if (w.x > 250) w.used = false;
         for (int k = 0; k < 10; k++) {
             Obstacle& o = obs_[k];
-            if (!o.used || o.type == OB_SPHERE || o.type == OB_WALL) continue;
-            if (w.x + w.r > o.x && w.x - w.r < o.x + o.w &&
-                w.y + w.r > o.y && w.y - w.r < o.y + o.h) {
+            if (!o.used || (o.type != OB_MONOLITH && o.type != OB_LASER)) continue;
+            int x0, y0, x1, y1;
+            if (o.type == OB_LASER) laserBox(o, x0, y0, x1, y1);
+            else { x0 = (int)o.x; y0 = (int)o.y; x1 = x0 + o.w; y1 = y0 + o.h; }
+            if (w.x + w.r > x0 && w.x - w.r < x1 && w.y + w.r > y0 && w.y - w.r < y1) {
                 o.used = false;
                 w.used = false;
                 score_ += 15;
-                spawnDebris(o.x + o.w / 2, o.y + o.h / 2, 8);
+                spawnDebris((x0 + x1) / 2, (y0 + y1) / 2, 10);
                 break;
             }
         }
@@ -289,11 +334,66 @@ static void stepGame(uint32_t now) {
     score_ += (long)(speed_ * 0.4f);
 }
 
-/* ---------------- rendering ---------------- */
+/* ---------------- rendering: synthwave parallax ---------------- */
+static void drawParallax(uint32_t now) {
+    /* starfield above the horizon with slow drift + twinkle */
+    if (!starsInit_) {
+        for (auto& st : stars_) {
+            st.x = esp_random() % 240;
+            st.y = HUD_H + 4 + esp_random() % (HY - HUD_H - 10);
+            st.tw = esp_random() % 255;
+        }
+        starsInit_ = true;
+    }
+    int drift = (int)(runFrames_ * speed_ * 0.10f) % 260;
+    for (auto& st : stars_) {
+        int sx = st.x - drift;
+        if (sx < 0) sx += 260;
+        if (sx >= 240) continue;
+        uint8_t tw = st.tw + (now / 300 & 0xFF);
+        uint16_t c = gfx::mix(gfx::lv565(0x303030), gfx::lv565(0x909090), (tw % 255) / 255.0f);
+        g.px(sx, st.y, c);
+    }
+
+    /* horizon glow */
+    g.hLineFade(0, 239, HY, gfx::lv565(0xFFFFFF), gfx::lv565(0x303030));
+    g.fillRect(0, HY + 1, 239, HY + 1, gfx::lv565(0x606060));
+
+    /* converging vertical grid lines (static walls) */
+    for (int k = -6; k <= 6; k++) {
+        if (k == 0) continue;
+        float bx = 120 + k * 38.0f;
+        float dx = (bx - 120) / 22.0f;
+        float dy = (GROUND_Y - HY) / 22.0f;
+        float fx = 120, fy = HY;
+        for (int step = 0; step < 22; step++) {
+            fx += dx;
+            fy += dy;
+            float t = step / 22.0f;
+            uint16_t c = gfx::mix(gfx::lv565(0x141414), gfx::lv565(0x4A4A4A), t);
+            g.px((int)fx, (int)fy, c);
+        }
+    }
+
+    /* horizontal z-lines rushing toward the viewer */
+    float dm = diffSpeed(difficulty());
+    int SP = 24;
+    float phi = fmodf(runFrames_ * speed_ * dm * 0.9f, SP);
+    float C = (GROUND_Y - HY) * SP;
+    for (int zi = 1; zi <= 9; zi++) {
+        float d = zi * SP - phi;
+        if (d < SP * 0.45f) continue;
+        float y = HY + C / d;
+        if (y < HY + 3 || y > GROUND_Y - 2) continue;
+        float prox = 1.0f - (d / (SP * 9));
+        uint16_t c = gfx::mix(gfx::lv565(0x181818), gfx::lv565(0xB0B0B0), prox * prox);
+        g.fillRect(0, (int)y, 239, (int)y, c);
+    }
+}
+
 static void drawChromeBall(int cx, int cy, int r) {
     g.fillCircle(cx, cy, r + 2, gfx::lv565(0x505050));
     g.fillCircle(cx, cy, r, gfx::lv565(0xFFFFFF));
-    g.fillCircle(cx - r / 3, cy - r / 3, r / 3, gfx::lv565(0xFFFFFF));
     g.arc(cx, cy, r + 2, 180, 360, 1, gfx::lv565(0xE0E0E0));
 }
 
@@ -302,47 +402,66 @@ static void drawGame(uint32_t now) {
     if (shakeX_ > 0 && millis() - deathMs_ < 500) shakeX_ = (int)((esp_random() % 7) - 3);
     else shakeX_ = 0;
 
-    /* parallax corridor lines */
-    int off = (int)(runFrames_ * speed_) % 40;
-    for (int x = -off; x < CV_W; x += 40) {
-        g.fillRect(x, HUD_H, x, GROUND_Y, gfx::lv565(0x141414));
-    }
-    for (int y = 0; y < 4; y++) {
-        int yy = GROUND_Y - 6 - y * 26 - (int)((long)(runFrames_ * speed_ * (0.5f + y * 0.2f)) % 26);
-        if (yy < HUD_H + 4) continue;
-        g.fillRect(0, yy, CV_W - 1, yy, gfx::lv565(y == 0 ? 0x3A3A3A : 0x1C1C1C));
-    }
-    /* floor */
+    drawParallax(now);
+
+    /* ground strip */
     g.fillRect(0, GROUND_Y, CV_W - 1, GROUND_Y + 2, gfx::lv565(0xE0E0E0));
     g.fillRect(0, GROUND_Y + 3, CV_W - 1, GROUND_Y + 3, gfx::lv565(0x606060));
-    /* ceiling hint */
-    g.fillRect(0, HUD_H, CV_W - 1, HUD_H, gfx::lv565(0x303030));
 
     /* obstacles */
     for (int i = 0; i < 10; i++) {
         Obstacle& o = obs_[i];
         if (!o.used) continue;
         int x0 = (int)o.x + shakeX_, x1 = x0 + o.w;
-        int y0 = (int)o.y, y1 = y0 + o.h;
         switch (o.type) {
-            case OB_BARRIER:
-            case OB_WALL:
-                g.fillRect(x0, y0, x1, y1, gfx::lv565(0x141414));
-                g.roundedBorder(x0, y0, x1, y1, 2, 1,
-                                o.type == OB_WALL ? gfx::lv565(0xFFFFFF) : gfx::lv565(0xB8B8B8));
-                if (o.type == OB_WALL) {
-                    for (int yy = y0 + 4; yy < y1 - 4; yy += 8)
-                        g.fillRect(x0 + 3, yy, x1 - 3, yy + 1, gfx::lv565(0x606060));
+            case OB_SPIKES: {
+                int base = GROUND_Y;
+                for (int t = 0; t < 3; t++) {
+                    int sx = x0 + t * 9;
+                    g.fillTri(sx, base, sx + 4, base - o.h, sx + 8, base, gfx::lv565(0x8A8A8A));
+                    g.fillTri(sx + 3, base, sx + 4, base - o.h, sx + 5, base, gfx::lv565(0xFFFFFF));
                 }
+                g.fillRect(x0, base - 2, x1, base - 1, gfx::lv565(0x303030));
                 break;
-            case OB_DRONE:
-                g.fillRounded(x0, y0, x1, y1, 5, gfx::lv565(0x141414));
-                g.roundedBorder(x0, y0, x1, y1, 5, 1, gfx::lv565(0xB8B8B8));
-                g.fillCircle(x0 + o.w / 2, y0 + o.h / 2, 2,
-                             ((now / 200) & 1) ? gfx::lv565(0xFFFFFF) : gfx::lv565(0x505050));
+            }
+            case OB_LASER: {
+                int ex0 = (int)o.x, ex1 = ex0 + o.w;
+                /* hanging emitter column */
+                g.fillRect(ex0 + 4, HUD_H, ex1 - 4, 196, gfx::lv565(0x101010));
+                g.roundedBorder(ex0 + 4, HUD_H, ex1 - 4, 196, 3, 1, gfx::lv565(0x8A8A8A));
+                for (int yy = HUD_H + 8; yy < 192; yy += 12)
+                    g.fillRect(ex0 + 8, yy, ex1 - 8, yy + 1, gfx::lv565(0x3A3A3A));
+                /* lens */
+                g.fillCircle((ex0 + ex1) / 2, 206, 6, gfx::lv565(0x2A2A2A));
+                g.fillCircle((ex0 + ex1) / 2, 206, 4,
+                             ((now / 160) & 1) ? gfx::lv565(0xFFFFFF) : gfx::lv565(0xB0B0B0));
+                /* beam band */
+                bool beamOn = ((now / 160) & 1);
+                g.fillRect(ex0, 208, ex1, 218, gfx::lv565(beamOn ? 0x101010 : 0x181818));
+                g.fillRect(ex0, 211, ex1, 214, gfx::lv565(beamOn ? 0xFFFFFF : 0xC0C0C0));
+                g.fillRect(ex0, 210, ex1, 210, gfx::lv565(0x707070));
+                g.fillRect(ex0, 215, ex1, 215, gfx::lv565(0x707070));
                 break;
+            }
+            case OB_MONOLITH: {
+                int y0 = (int)o.y, y1 = y0 + o.h;
+                g.fillRect(x0, y0, x1, y1, gfx::lv565(0x181818));
+                g.roundedBorder(x0, y0, x1, y1, 2, 1, gfx::lv565(0xFFFFFF));
+                /* engraved seams + rivets */
+                for (int yy = y0 + 6; yy < y1 - 6; yy += 10)
+                    g.fillRect(x0 + 3, yy, x1 - 3, yy + 1, gfx::lv565(0x505050));
+                for (int yy = y0 + 8; yy < y1 - 4; yy += 16) {
+                    g.fillCircle(x0 + 6, yy, 2, gfx::lv565(0xC0C0C0));
+                    g.fillCircle(x1 - 6, yy, 2, gfx::lv565(0xC0C0C0));
+                }
+                /* core glow pulses: the weak point */
+                int cy = (y0 + y1) / 2;
+                g.fillCircle((x0 + x1) / 2, cy, 5,
+                             ((now / 200) & 1) ? gfx::lv565(0xFFFFFF) : gfx::lv565(0x909090));
+                break;
+            }
             case OB_SPHERE: {
-                int cx = x0 + 6, cy = y0 + 6 + (int)(sinf(now * 0.006f + i) * 4);
+                int cx = x0 + 6, cy = (int)o.y + 6 + (int)(sinf(now * 0.006f + i) * 4);
                 g.fillCircle(cx, cy, 7, gfx::lv565(0x707070));
                 g.fillCircle(cx, cy, 5, gfx::lv565(0xE8E8E8));
                 g.fillCircle(cx - 2, cy - 2, 2, gfx::lv565(0xFFFFFF));
@@ -374,12 +493,11 @@ static void drawGame(uint32_t now) {
         }
         int cy = (int)py_ - (duck_ ? 5 : 9);
         if (duck_) {
-            g.fillEllipse(PX + shakeX_, cy + 4, 9, 5, gfx::lv565(0xFFFFFF));
+            g.fillEllipse(PX + shakeX_, cy + 4, 10, 4, gfx::lv565(0xFFFFFF));
             g.fillEllipse(PX + shakeX_ - 2, cy + 3, 3, 2, gfx::lv565(0x3A3A3A));
         } else {
             drawChromeBall(PX + shakeX_, cy, 7);
         }
-        /* jet trail under the ball when jumping */
         if (py_ < GROUND_Y - 12) {
             g.thickLine(PX + shakeX_, cy + 9, PX + shakeX_ - 6, cy + 16, 2, gfx::lv565(0x909090));
         }
@@ -394,7 +512,6 @@ static void drawGame(uint32_t now) {
     char bs[24];
     snprintf(bs, sizeof(bs), "BEST %d", best("runner_best"));
     g.textRight(234, 6, bs, gfx::lv565(0x909090), 1);
-    /* speed bar */
     int sbw = 60;
     float sf = (speed_ - 3.0f * diffSpeed(difficulty())) / (3.8f * diffSpeed(difficulty()));
     if (sf < 0) sf = 0;
@@ -406,30 +523,30 @@ static void drawGame(uint32_t now) {
     /* overlays */
     if (rs_ == RS_READY) {
         g.fillRect(0, HUD_H, CV_W - 1, GROUND_Y, gfx::lv565(0x000000));
-        g.textCentered(120, 90, "RIFF RUNNER", gfx::lv565(0xFFFFFF), 2);
-        g.textCentered(120, 118, "LOW NOTE = DUCK", gfx::lv565(0xB0B0B0), 1);
-        g.textCentered(120, 132, "HIGH NOTE = JUMP", gfx::lv565(0xB0B0B0), 1);
-        g.textCentered(120, 146, "ATTACK = SHOOT", gfx::lv565(0xB0B0B0), 1);
+        drawParallax(now);
+        g.bevelPanel(16, 66, 224, 208, 10);
+        g.textCentered(120, 80, "RIFF RUNNER", gfx::lv565(0xFFFFFF), 2);
+        g.textCentered(120, 106, "LOW NOTE = DUCK LASERS", gfx::lv565(0xB8B8B8), 1);
+        g.textCentered(120, 120, "HIGH NOTE = JUMP SPIKES", gfx::lv565(0xB8B8B8), 1);
+        g.textCentered(120, 134, "ATTACK = BLAST MONOLITHS", gfx::lv565(0xB8B8B8), 1);
         char db[32];
         snprintf(db, sizeof(db), "DIFFICULTY: %s", diffName(difficulty()));
-        g.textCentered(120, 168, db, gfx::lv565(0x8A8A8A), 1);
-        g.textCentered(120, 196, "PLAY A CHORD OR", gfx::lv565(0xFFFFFF), 1);
-        g.textCentered(120, 208, "TAP TO LAUNCH", gfx::lv565(0xFFFFFF), 1);
-        if ((now / 500) & 1) g.fillRect(0, 222, CV_W - 1, 223, gfx::lv565(0xC0C0C0));
+        g.textCentered(120, 156, db, gfx::lv565(0x8A8A8A), 1);
+        g.textCentered(120, 180, "PLAY A CHORD OR TAP", gfx::lv565(0xFFFFFF), 1);
+        if ((now / 500) & 1) g.fillRect(0, 218, CV_W - 1, 219, gfx::lv565(0xC0C0C0));
     } else if (rs_ == RS_OVER) {
         if (millis() - deathMs_ < 700) drawGlitchFx();
-        g.fillRect(20, 88, 220, 176, gfx::lv565(0x0A0A0A));
-        g.roundedBorder(20, 88, 220, 176, 10, 1, gfx::lv565(0xC0C0C0));
-        g.textCentered(120, 104, "WRECKED", gfx::lv565(0xFFFFFF), 2);
+        g.bevelPanel(20, 88, 220, 176, 10);
+        g.textCentered(120, 102, "WRECKED", gfx::lv565(0xFFFFFF), 2);
         char s1[32], s2[32], s3[32];
         snprintf(s1, sizeof(s1), "SCORE %ld", score_);
         snprintf(s2, sizeof(s2), "BEST %d", best("runner_best"));
         snprintf(s3, sizeof(s3), "DIST %ldm", (long)(runFrames_ * speed_ / 30));
-        g.textCentered(120, 128, s1, gfx::lv565(0xE8E8E8), 1);
-        g.textCentered(120, 142, s2, gfx::lv565(0x909090), 1);
-        g.textCentered(120, 156, s3, gfx::lv565(0x909090), 1);
+        g.textCentered(120, 126, s1, gfx::lv565(0xE8E8E8), 1);
+        g.textCentered(120, 140, s2, gfx::lv565(0x909090), 1);
+        g.textCentered(120, 154, s3, gfx::lv565(0x909090), 1);
         if ((now / 400) & 1)
-            g.textCentered(120, 164, "TAP TO RETRY", gfx::lv565(0xFFFFFF), 1);
+            g.textCentered(120, 162, "TAP TO RETRY", gfx::lv565(0xFFFFFF), 1);
     }
 
     lv_obj_invalidate(canvas_);
@@ -454,10 +571,11 @@ static void tick_cb(lv_timer_t*) {
         readControls(s, now);
         stepGame(now);
     } else if (rs_ == RS_READY) {
-        if (controls.encoderClick() || s.env > 0.12f || dsp.takeOnset()) resetGame();
+        if (controls.encoderClick() || controls.extClick() || s.env > 0.12f || dsp.takeOnset())
+            resetGame();
     } else if (rs_ == RS_OVER) {
         if (millis() - deathMs_ > 900 &&
-            (controls.encoderClick() || dsp.takeOnset())) {
+            (controls.encoderClick() || controls.extClick() || dsp.takeOnset())) {
             rs_ = RS_READY;
         }
     }
@@ -472,8 +590,6 @@ static void hub_back_cb(lv_event_t*) {
 }
 
 void runner_open() {
-    mult_ = diffSpeed(difficulty());
-    (void)mult_;
     rs_ = RS_READY;
     scr_ = ui::newScreenWithBar();
     canvas_ = arcade::makeCanvas(scr_, &buf_, &dsc_);
@@ -491,7 +607,6 @@ void runner_open() {
     lv_obj_set_style_text_letter_space(title, 2, 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 30);
 
-    /* tap anywhere on the canvas = jump / start */
     lv_obj_add_event_cb(canvas_, [](lv_event_t*) {
         if (rs_ == RS_READY) resetGame();
         else if (rs_ == RS_OVER && millis() - deathMs_ > 900) rs_ = RS_READY;

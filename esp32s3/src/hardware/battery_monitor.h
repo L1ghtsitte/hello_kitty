@@ -16,6 +16,10 @@ public:
     float volts() const { return mv_ / 1000.0f; }
     bool low() const { return low_; }
     bool critical() const { return crit_; }
+    /* ECO mode: below 3.35 V (hysteresis 3.45 V). Caps the WS2812B strip
+       at 30 % and the screen at 50 % so the MT3608 boost does not brown
+       out during LED flashes. */
+    bool eco() const { return eco_; }
     uint32_t lastUpdateMs() const { return lastMs_; }
 
 private:
@@ -23,7 +27,9 @@ private:
     int pct_ = 0;
     bool low_ = false;
     bool crit_ = false;
+    bool eco_ = false;
     uint32_t lastMs_ = 0;
+    uint16_t samples_ = 0;
 };
 
 extern BatteryMonitor battery;

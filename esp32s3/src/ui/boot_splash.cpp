@@ -1,3 +1,10 @@
+/**
+ * Boot splash: monochrome chrome Hello Kitty logo. Cinematic sequence:
+ * the orbital comet ring spins up from a crawl to full speed following
+ * the init progress, an alpha-fade comet trail stretches with velocity,
+ * a glint pulse sweeps along the logo contour, and the whole scene
+ * softly fades to black before the desktop slides in.
+ */
 #include "boot_splash.h"
 #include "gfx.h"
 #include <Arduino.h>
@@ -15,9 +22,12 @@ static lv_obj_t* scr_ = nullptr;
 static lv_obj_t* canvas_ = nullptr;
 static uint16_t* buf_ = nullptr;
 static lv_img_dsc_t dsc_;
-static float progress_ = 0;      /* 0..100 currently shown */
+static float progress_ = 0;      /* 0..100 hardware init progress */
 static char stageLabel_[24] = "INIT";
-static uint32_t t0_ = 0;
+static float ringAngle_ = 0;     /* integrated orbital angle, degrees */
+static uint32_t lastFrameMs_ = 0;
+static float outroBoost_ = 0;    /* 0..1, ramps during finish() */
+static float fade_ = 0;          /* 0..1 fade-to-black at hand-over */
 
 static const int CX = 120, CY = 128;
 
@@ -73,12 +83,33 @@ static void drawLogo(uint32_t now) {
     g.fillTri(CX - 40, CY - 46, CX - 54, CY - 60, CX - 58, CY - 36, gfx::lv565(0xB0B0B0));
     g.fillCircle(CX - 58, CY - 46, 6, gfx::lv565(0xE8E8E8));
     g.fillCircle(CX - 58, CY - 46, 3, gfx::lv565(0x808080));
+
+    /* pulsing contour glint: a bright arc sweeping the head outline,
+       its alpha fading from #FFFFFF down to nothing along the tail */
+    float pulse = 0.35f + 0.65f * (0.5f + 0.5f * sinf(now * 0.005f));
+    float sweep = fmodf(now * 0.12f + ringAngle_ * 3.0f, 360.0f);
+    for (float a = sweep; a < sweep + 62.0f; a += 3.0f) {
+        float rad = a * 0.01745329f;
+        float tail = 1.0f - (a - sweep) / 62.0f;
+        float x = CX + (rx + 2) * cosf(rad);
+        float y = CY + (ry + 2) * sinf(rad);
+        uint16_t c = gfx::mix(gfx::lv565(0xB4B4B4), gfx::lv565(0xFFFFFF), tail * pulse);
+        g.fillCircle((int)x, (int)y, tail > 0.5f ? 2 : 1, c);
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* Frame                                                               */
 /* ------------------------------------------------------------------ */
-static void drawFrame(uint32_t now, float bootSpeed) {
+static void drawFrame(uint32_t now) {
+    /* integrate the orbital angle: velocity ramps with the init
+       progress and explodes during the outro */
+    float dt = (lastFrameMs_ && now > lastFrameMs_) ? (now - lastFrameMs_) : 33;
+    lastFrameMs_ = now;
+    float degPerSec = 70.0f + 520.0f * (progress_ / 100.0f) + 900.0f * outroBoost_;
+    ringAngle_ += degPerSec * dt / 1000.0f;
+    if (ringAngle_ > 360000.0f) ringAngle_ -= 360000.0f;
+
     g.clear(gfx::lv565(0x000000));
 
     /* faint top vignette */
@@ -87,13 +118,14 @@ static void drawFrame(uint32_t now, float bootSpeed) {
         g.fillRect(0, y, TFT_HOR_RES - 1, y, c);
     }
 
-    /* orbital comet rings: outer fast, inner counter-rotating on high speed */
-    float a1 = now * 0.004f * bootSpeed;
-    g.cometRing(CX, CY, 96, 38, a1, 3, gfx::lv565(0xFFFFFF), 0.65f);
-    g.cometRing(CX, CY, 96, 38, a1 + (float)M_PI, 2, gfx::lv565(0x909090), 0.45f);
-    if (bootSpeed > 1.5f) {
-        float a2 = -now * 0.006f;
-        g.cometRing(CX, CY, 108, 44, a2, 2, gfx::lv565(0xC8C8C8), 0.5f);
+    /* orbital comet rings: the trail stretches with velocity, alpha
+       fades from #FFFFFF down to nothing across the tail */
+    float trail = 0.42f + 0.30f * (progress_ / 100.0f) + 0.18f * outroBoost_;
+    float a1 = ringAngle_ * 0.01745329f;
+    g.cometRing(CX, CY, 96, 38, a1, 3, gfx::lv565(0xFFFFFF), trail);
+    g.cometRing(CX, CY, 96, 38, a1 + (float)M_PI, 2, gfx::lv565(0x9A9A9A), trail * 0.6f);
+    if (progress_ > 45.0f || outroBoost_ > 0.2f) {
+        g.cometRing(CX, CY, 108, 44, -a1 * 0.62f, 2, gfx::lv565(0xC8C8C8), trail * 0.5f);
     }
 
     drawLogo(now);
@@ -116,21 +148,31 @@ static void drawFrame(uint32_t now, float bootSpeed) {
         }
     }
 
+    /* fade-to-black hand-over */
+    if (fade_ > 0.001f) {
+        float k = 1.0f - fade_;
+        for (int i = 0; i < TFT_HOR_RES * TFT_VER_RES; i++) {
+            uint16_t v = buf_[i];
+            int r = (v >> 8) & 0xF8, gr = (v >> 3) & 0xFC, b = (v << 3) & 0xF8;
+            r = (int)(r * k);
+            gr = (int)(gr * k);
+            b = (int)(b * k);
+            buf_[i] = (uint16_t)(((r & 0xF8) << 8) | ((gr & 0xFC) << 3) | (b >> 3));
+        }
+    }
+
     lv_obj_invalidate(canvas_);
 }
 
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
-static void pumpFor(uint32_t ms, float bootSpeed) {
-    uint32_t start = millis();
-    while (millis() - start < ms) {
-        drawFrame(millis(), bootSpeed);
-        uint32_t frameStart = millis();
-        lv_timer_handler();
-        uint32_t spent = millis() - frameStart;
-        delay(spent < 33 ? 33 - spent : 1);   /* ~30 FPS boot animation */
-    }
+static void pumpFrame() {
+    drawFrame(millis());
+    uint32_t frameStart = millis();
+    lv_timer_handler();
+    uint32_t spent = millis() - frameStart;
+    delay(spent < 33 ? 33 - spent : 1);   /* ~30 FPS boot animation */
 }
 
 bool begin() {
@@ -157,9 +199,12 @@ bool begin() {
     canvas_ = lv_canvas_create(scr_);
     lv_canvas_set_buffer(canvas_, buf_, TFT_HOR_RES, TFT_VER_RES, LV_IMG_CF_TRUE_COLOR);
     lv_obj_align(canvas_, LV_ALIGN_TOP_MID, 0, 0);
-    t0_ = millis();
+    lastFrameMs_ = 0;
+    ringAngle_ = 0;
+    outroBoost_ = 0;
+    fade_ = 0;
     lv_scr_load(scr_);
-    drawFrame(millis(), 1.0f);
+    drawFrame(millis());
     lv_timer_handler();
     return true;
 }
@@ -170,29 +215,36 @@ void stage(const char* label, uint8_t pct, uint32_t ms) {
         stageLabel_[sizeof(stageLabel_) - 1] = 0;
     }
     float target = pct;
-    /* animate progress smoothly to the target across the stage duration */
+    /* progress eases toward the target across the stage duration */
     float from = progress_;
     uint32_t start = millis();
     while (millis() - start < ms) {
         float t = (float)(millis() - start) / ms;
         progress_ = from + (target - from) * t;
-        drawFrame(millis(), 1.0f);
-        uint32_t frameStart = millis();
-        lv_timer_handler();
-        uint32_t spent = millis() - frameStart;
-        delay(spent < 33 ? 33 - spent : 1);
+        pumpFrame();
     }
     progress_ = target;
 }
 
 void finish(uint32_t ms) {
-    pumpFor(ms, 3.0f);   /* rings spin up for the outro */
+    /* outro: the ring spins up hard while the glint sprint completes */
+    uint32_t start = millis();
+    while (millis() - start < ms) {
+        outroBoost_ = (float)(millis() - start) / ms;
+        pumpFrame();
+    }
+    /* soft fade to black; the desktop slides in over the dark screen */
+    for (int i = 1; i <= 12; i++) {
+        fade_ = i / 12.0f;
+        drawFrame(millis());
+        lv_timer_handler();
+        delay(16);
+    }
 }
 
 void shutdown() {
-    if (canvas_ && lv_obj_is_valid(canvas_)) {
-        lv_canvas_set_buffer(canvas_, nullptr, 1, 1, LV_IMG_CF_TRUE_COLOR);
-    }
+    /* the canvas dies together with its screen; never call
+       lv_canvas_set_buffer(nullptr) - LVGL spins on a NULL buffer */
     if (scr_ && lv_obj_is_valid(scr_)) lv_obj_del(scr_);
     scr_ = nullptr;
     canvas_ = nullptr;

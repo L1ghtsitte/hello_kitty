@@ -332,13 +332,45 @@ static void gGain_commit_cb(lv_event_t* e) {
     saveConfig(c);
 }
 static void gGate_cb(lv_event_t* e) {
-    (void)e;
+    dsp.setGate(lv_slider_get_value(lv_event_get_target(e)) / 1000.0f);
 }
 static void gGate_commit_cb(lv_event_t* e) {
     SysConfig c = storage.getConfig();
     c.gate = lv_slider_get_value(lv_event_get_target(e)) / 1000.0f;
-    dsp.setRageThresh(c.rageThresh);  /* keep dsp params in sync */
+    dsp.setGate(c.gate);
     saveConfig(c);
+}
+static lv_obj_t* agcSw_ = nullptr;
+static lv_obj_t* calLbl_ = nullptr;
+
+static void agc_cb(lv_event_t* e) {
+    bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    dsp.setAgc(on);
+    SysConfig c = storage.getConfig();
+    c.agcEnabled = on;
+    saveConfig(c);
+}
+
+static void calibrate_cb(lv_event_t*) {
+    dsp.startNoiseCalibrate();
+    ui::toast("CALIBRATING: PLAY NOTHING...", 2000);
+}
+
+static void calibTick() {
+    if (!calLbl_ || !lv_obj_is_valid(calLbl_)) return;
+    float r = dsp.noiseCalibResult();
+    if (r >= 0) {
+        SysConfig c = storage.getConfig();
+        c.gate = r;
+        saveConfig(c);
+        char buf[40];
+        snprintf(buf, sizeof(buf), "NOISE GATE %.0f mV-equivalent", r * 1000);
+        ui::toast(buf, 2400);
+        lv_label_set_text_fmt(calLbl_, "Gate set to %.3f", r);
+        dsp.noiseCalibResultReset();
+    } else if (dsp.noiseCalibRunning()) {
+        lv_label_set_text(calLbl_, "Calibrating... keep silent");
+    }
 }
 static void mMaster_cb(lv_event_t* e) {
     SysConfig c = storage.getConfig();
@@ -370,29 +402,46 @@ static void openSound() {
     lv_obj_align(s1, LV_ALIGN_TOP_LEFT, 12, 72);
     lv_obj_add_event_cb(s1, gGain_commit_cb, LV_EVENT_RELEASED, nullptr);
 
-    sectionLabel(scr, "MASTER VOLUME", 12, 104);
+    sectionLabel(scr, "MASTER VOLUME", 12, 100);
     lv_obj_t* s2 = chrome::slider(scr, 216, 12, 0, 100, (int)(c.masterVol * 100), mMaster_cb);
-    lv_obj_align(s2, LV_ALIGN_TOP_LEFT, 12, 120);
+    lv_obj_align(s2, LV_ALIGN_TOP_LEFT, 12, 116);
     lv_obj_add_event_cb(s2, mMaster_commit_cb, LV_EVENT_RELEASED, nullptr);
 
-    sectionLabel(scr, "MUSIC VOLUME", 12, 152);
+    sectionLabel(scr, "MUSIC VOLUME", 12, 144);
     lv_obj_t* s3 = chrome::slider(scr, 216, 12, 0, 100, (int)(c.musicVol * 100), mMusic_cb);
-    lv_obj_align(s3, LV_ALIGN_TOP_LEFT, 12, 168);
+    lv_obj_align(s3, LV_ALIGN_TOP_LEFT, 12, 160);
     lv_obj_add_event_cb(s3, mMusic_commit_cb, LV_EVENT_RELEASED, nullptr);
 
-    sectionLabel(scr, "NOISE GATE", 12, 200);
-    lv_obj_t* s4 = chrome::slider(scr, 216, 12, 0, 60, (int)(c.gate * 1000), gGate_cb);
-    lv_obj_align(s4, LV_ALIGN_TOP_LEFT, 12, 216);
+    sectionLabel(scr, "NOISE GATE", 12, 188);
+    lv_obj_t* s4 = chrome::slider(scr, 216, 12, 0, 150, (int)(c.gate * 1000), gGate_cb);
+    lv_obj_align(s4, LV_ALIGN_TOP_LEFT, 12, 204);
     lv_obj_add_event_cb(s4, gGate_commit_cb, LV_EVENT_RELEASED, nullptr);
 
-    lv_obj_t* note = lv_label_create(scr);
-    lv_obj_set_style_text_font(note, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_color(note, chrome::MID(), 0);
-    lv_label_set_text(note, "ADC GPIO3 - 8 kHz live analysis.\nGate trims silent-string noise.");
-    lv_obj_set_width(note, 216);
-    lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
-    lv_obj_align(note, LV_ALIGN_BOTTOM_MID, 0, -8);
+    sectionLabel(scr, "AUTO GAIN (AGC)", 12, 230);
+    agcSw_ = chromeSwitch(scr, dsp.agcEnabled(), 190, 226, agc_cb);
+
+    calLbl_ = lv_label_create(scr);
+    lv_obj_set_style_text_font(calLbl_, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(calLbl_, chrome::SILVER(), 0);
+    lv_label_set_text(calLbl_, "");
+    lv_obj_align(calLbl_, LV_ALIGN_TOP_LEFT, 12, 266);
+
+    lv_obj_t* cal = lv_btn_create(scr);
+    lv_obj_remove_style_all(cal);
+    lv_obj_set_size(cal, 92, 26);
+    lv_obj_align(cal, LV_ALIGN_TOP_RIGHT, -12, 260);
+    lv_obj_set_style_bg_color(cal, chrome::WHITE(), 0);
+    lv_obj_set_style_radius(cal, 13, 0);
+    lv_obj_t* cl = lv_label_create(cal);
+    lv_label_set_text(cl, "CAL NOISE");
+    lv_obj_set_style_text_font(cl, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(cl, lv_color_hex(0x0A0A0A), 0);
+    lv_obj_center(cl);
+    lv_obj_add_event_cb(cal, calibrate_cb, LV_EVENT_CLICKED, nullptr);
+
     ui::loadScreen(scr);
+
+    tick_ = lv_timer_create([](lv_timer_t*) { calibTick(); }, 250, nullptr);
 }
 
 /* ================================================================== */
@@ -637,6 +686,7 @@ static void closeScreens() {
     if (qrBuf_) { heap_caps_free(qrBuf_); qrBuf_ = nullptr; }
     graphCanvas_ = qrCanvas_ = lblSys_ = lblVolt_ = nullptr;
     spinEmpty_ = spinFull_ = nullptr;
+    agcSw_ = calLbl_ = nullptr;
     if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
 }
 

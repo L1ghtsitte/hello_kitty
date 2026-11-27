@@ -12,10 +12,14 @@ namespace shade {
 using namespace chrome;
 
 static const int PANEL_H = 280;
+static const int DIM_OPA_MAX = 191;      /* ~75 % background dimming */
 
 /* z-order between flash overlay and status bar: scene catcher */
 static lv_obj_t* sceneCatch_ = nullptr;
 static int16_t sceneX0_ = 0, sceneY0_ = 0;
+
+/* above the bar: finger-follow drag surface */
+static lv_obj_t* dragStrip_ = nullptr;
 
 /* above the pill: dim + panel */
 static lv_obj_t* dimCatch_ = nullptr;
@@ -27,6 +31,145 @@ static lv_obj_t* shadeTrackLbl_ = nullptr;
 static lv_obj_t* shadeProg_ = nullptr;
 static lv_obj_t* shadePlayBtn_ = nullptr;
 static bool shadeOpen_ = false;
+
+/* drag state */
+static bool dragging_ = false;
+static int16_t dragY0_ = 0;
+static uint32_t dragT0_ = 0;
+static int16_t lastY_ = 0;
+static uint32_t lastT_ = 0;
+static float vel_ = 0;               /* px / ms, downward positive */
+static float progress_ = 0;          /* 0 closed .. 1 open */
+
+/* ================================================================== */
+/* Panel / dim position from progress                                  */
+/* ================================================================== */
+static void applyProgress(float p) {
+    if (p < 0) p = 0;
+    if (p > 1) p = 1;
+    progress_ = p;
+    if (shade_ && lv_obj_is_valid(shade_)) {
+        lv_obj_set_y(shade_, (lv_coord_t)(-PANEL_H * (1.0f - p)));
+    }
+    if (dimCatch_ && lv_obj_is_valid(dimCatch_)) {
+        if (p > 0.02f) {
+            lv_obj_clear_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_opa(dimCatch_, (lv_opa_t)(DIM_OPA_MAX * p), 0);
+        } else {
+            lv_obj_add_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void dim_opa_anim_cb(void* var, int32_t v) {
+    lv_obj_set_style_bg_opa((lv_obj_t*)var, (lv_opa_t)v, 0);
+}
+
+static void close_done_cb(lv_anim_t* a) {
+    lv_obj_t* dim = (lv_obj_t*)a->user_data;
+    if (dim && lv_obj_is_valid(dim) && progress_ < 0.02f) {
+        lv_obj_add_flag(dim, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* spring settle: ease-out to the target, then hide the dim if closed */
+static void settle(bool open) {
+    shadeOpen_ = open;
+    float target = open ? 1.0f : 0.0f;
+    int32_t fromY = shade_ ? lv_obj_get_y(shade_) : -PANEL_H;
+    int32_t toY = (int32_t)(-PANEL_H * (1.0f - target));
+    progress_ = target;
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, shade_);
+    lv_anim_set_values(&a, fromY, toY);
+    lv_anim_set_time(&a, 300);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_set_ready_cb(&a, close_done_cb);
+    lv_anim_set_user_data(&a, dimCatch_);
+    lv_anim_start(&a);
+
+    lv_opa_t fromOpa = dimCatch_ ? lv_obj_get_style_bg_opa(dimCatch_, 0) : 0;
+    lv_opa_t toOpa = (lv_opa_t)(DIM_OPA_MAX * target);
+    if (dimCatch_ && lv_obj_is_valid(dimCatch_)) {
+        if (open) lv_obj_clear_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
+        lv_anim_t d;
+        lv_anim_init(&d);
+        lv_anim_set_var(&d, dimCatch_);
+        lv_anim_set_values(&d, fromOpa, toOpa);
+        lv_anim_set_time(&d, 300);
+        lv_anim_set_path_cb(&d, lv_anim_path_ease_out);
+        lv_anim_set_exec_cb(&d, dim_opa_anim_cb);
+        lv_anim_start(&d);
+    }
+}
+
+void toggle() {
+    settle(!shadeOpen_);
+}
+
+bool isOpen() { return shadeOpen_; }
+
+/* ================================================================== */
+/* Drag handling (strip above the bar + dim layer while open)          */
+/* ================================================================== */
+static void dragBegin(lv_event_t* e) {
+    lv_indev_t* indev = lv_indev_get_act();
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    dragging_ = true;
+    dragY0_ = (int16_t)p.y;
+    dragT0_ = lastT_ = millis();
+    lastY_ = (int16_t)p.y;
+    vel_ = 0;
+    /* stop a running settle animation so the finger takes over */
+    if (shade_) lv_anim_del(shade_, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    if (dimCatch_) lv_anim_del(dimCatch_, dim_opa_anim_cb);
+    (void)e;
+}
+
+static void dragMove(lv_event_t* e) {
+    if (!dragging_) return;
+    lv_indev_t* indev = lv_indev_get_act();
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    uint32_t now = millis();
+    int dy = (int)p.y - dragY0_;
+    float base = shadeOpen_ ? 1.0f : 0.0f;
+    applyProgress(base + (float)dy / PANEL_H);
+    /* fling velocity (exponential blend) */
+    if (now > lastT_) {
+        float v = (float)((int)p.y - lastY_) / (now - lastT_);
+        vel_ = vel_ * 0.6f + v * 0.4f;
+    }
+    lastY_ = (int16_t)p.y;
+    lastT_ = now;
+    (void)e;
+}
+
+static void dragEnd(lv_event_t* e) {
+    if (!dragging_) return;
+    dragging_ = false;
+    lv_indev_t* indev = lv_indev_get_act();
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    uint32_t now = millis();
+    int totalDy = (int)p.y - dragY0_;
+    uint32_t dt = now - dragT0_;
+
+    /* quick tap: toggle instead of settling */
+    if (abs(totalDy) < 8 && dt < 300 && fabsf(vel_) < 0.25f) {
+        settle(!shadeOpen_);
+        return;
+    }
+    /* fling wins over position */
+    if (vel_ > 0.35f) { settle(true); return; }
+    if (vel_ < -0.35f) { settle(false); return; }
+    /* otherwise: whichever half the panel is closer to */
+    settle(progress_ > 0.5f);
+}
 
 /* ================================================================== */
 /* Scene catcher: absorbs stray taps while Scene mode is active.       */
@@ -61,6 +204,21 @@ void buildBelowChrome() {
     lv_obj_add_flag(sceneCatch_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(sceneCatch_, scene_press_cb, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(sceneCatch_, scene_release_cb, LV_EVENT_RELEASED, nullptr);
+}
+
+void buildDragStrip() {
+    /* invisible strip covering the top edge: drag down from anywhere
+       along the status bar follows the finger */
+    dragStrip_ = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(dragStrip_);
+    lv_obj_set_size(dragStrip_, TFT_HOR_RES, 36);
+    lv_obj_align(dragStrip_, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(dragStrip_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(dragStrip_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(dragStrip_, dragBegin, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(dragStrip_, dragMove, LV_EVENT_PRESSING, nullptr);
+    lv_obj_add_event_cb(dragStrip_, dragEnd, LV_EVENT_RELEASED, nullptr);
+    lv_obj_add_flag(dragStrip_, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ================================================================== */
@@ -155,15 +313,19 @@ static void shade_next_cb(lv_event_t*) { audio.nextTrack(); }
 /* Build                                                               */
 /* ================================================================== */
 void buildAboveChrome() {
-    /* dim catcher: blacks the app behind the shade, tap closes it */
+    /* dim catcher: blacks the app behind the shade, doubles as the
+       drag surface while the shade is open */
     dimCatch_ = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(dimCatch_);
     lv_obj_set_size(dimCatch_, TFT_HOR_RES, TFT_VER_RES);
     lv_obj_set_style_bg_color(dimCatch_, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(dimCatch_, 191, 0);           /* ~75 % */
+    lv_obj_set_style_bg_opa(dimCatch_, DIM_OPA_MAX, 0);
     lv_obj_add_flag(dimCatch_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(dimCatch_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(dimCatch_, [](lv_event_t*) { toggle(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(dimCatch_, dragBegin, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(dimCatch_, dragMove, LV_EVENT_PRESSING, nullptr);
+    lv_obj_add_event_cb(dimCatch_, dragEnd, LV_EVENT_RELEASED, nullptr);
 
     shade_ = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(shade_);
@@ -251,30 +413,15 @@ void buildAboveChrome() {
 }
 
 void setVisible(bool v) {
-    if (!shade_ || !lv_obj_is_valid(shade_)) return;
-    if (v) lv_obj_clear_flag(shade_, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(shade_, LV_OBJ_FLAG_HIDDEN);
-}
-
-void toggle() {
-    if (!shade_ || !lv_obj_is_valid(shade_)) return;
-    shadeOpen_ = !shadeOpen_;
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, shade_);
-    lv_anim_set_values(&a, lv_obj_get_y(shade_), shadeOpen_ ? 0 : -PANEL_H);
-    lv_anim_set_time(&a, 260);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
-    lv_anim_start(&a);
-    if (shadeOpen_) {
-        lv_obj_clear_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(dimCatch_, LV_OBJ_FLAG_HIDDEN);
+    if (shade_ && lv_obj_is_valid(shade_)) {
+        if (v) lv_obj_clear_flag(shade_, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(shade_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (dragStrip_ && lv_obj_is_valid(dragStrip_)) {
+        if (v) lv_obj_clear_flag(dragStrip_, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(dragStrip_, LV_OBJ_FLAG_HIDDEN);
     }
 }
-
-bool isOpen() { return shadeOpen_; }
 
 void refresh() {
     if (!shadeOpen_ || !shade_ || !lv_obj_is_valid(shade_)) return;

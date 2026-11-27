@@ -21,8 +21,13 @@ inline lv_color_t INK()       { return lv_color_hex(0x3A3A3A); }
 inline lv_color_t DEEP()      { return lv_color_hex(0x0D0D0D); }
 
 /* ---------------- widget factory ---------------- */
-/* Dark rounded card with silver edge + vertical metal gradient */
+/* Dark rounded card with polished-metal bevel: three-zone chrome
+   gradient (#C0C0C0 cap -> #2A2A2A body -> #1A1A1A bottom), thin 1 px
+   #E0E0E0 inner highlights along the top and left edges and 1 px black
+   shade along the bottom and right edges. */
 lv_obj_t* card(lv_obj_t* parent, int w, int h, int radius = 16);
+/* Slanted brushed-metal highlight strip (used by cards and headers) */
+lv_obj_t* metalCap(lv_obj_t* parent, int w, int h, lv_opa_t opa = LV_OPA_60);
 /* Full-black app base container */
 lv_obj_t* screenBase(lv_obj_t* scr);
 /* Chrome slider: silver track, white fill, metallic knob */

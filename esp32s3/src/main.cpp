@@ -86,5 +86,6 @@ void setup() {
 
 void loop() {
     wireless.loop();
+    storage.healthCheck();   /* SD hot-swap watchdog */
     vTaskDelay(pdMS_TO_TICKS(20));
 }

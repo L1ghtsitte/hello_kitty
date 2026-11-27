@@ -138,7 +138,8 @@ struct SysConfig {
     bool    touchInvY;
     /* Guitar DSP */
     float   guitarGain;         /* 0.2..4.0 */
-    float   gate;               /* noise gate 0..1 */
+    float   gate;               /* noise gate 0..0.5 */
+    bool    agcEnabled;         /* auto gain control */
     float   rageThresh;         /* share of low-band energy for RAGE state */
     float   soloHz;             /* pitch above this counts as lead/solo */
     /* LED strip */
@@ -179,6 +180,7 @@ struct SysConfig {
         touchInvY = false;
         guitarGain = 1.0f;
         gate = 0.02f;
+        agcEnabled = true;
         rageThresh = 0.45f;
         soloHz = 350.0f;
         ledCount = LED_DEFAULT_COUNT;
@@ -189,7 +191,7 @@ struct SysConfig {
         sfxVol = 1.0f;
         synthVol = 0.6f;
         memset(avatarProfile, 0, sizeof(avatarProfile));
-        strncpy(avatarProfile, "h_kitty", sizeof(avatarProfile) - 1);
+        strncpy(avatarProfile, "chrome_kitty", sizeof(avatarProfile) - 1);
         avatarFps = 24;
         strobeBpm = 140;
         strobePattern = 1;

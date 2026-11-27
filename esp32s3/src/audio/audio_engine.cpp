@@ -439,6 +439,24 @@ bool AudioEngine::triggerSample(const String& path) {
 }
 
 /* ---------------- synth ---------------- */
+bool AudioEngine::playSynthPad(uint8_t idx) {
+    if (idx > 7) return false;
+    /* two rotating pad slots */
+    PadVoice* slot = &pads_[0];
+    if (slot->type != 255 && pads_[1].type == 255) slot = &pads_[1];
+    slot->type = idx;
+    slot->t = 0;
+    slot->phase = 0;
+    slot->seed = (uint32_t)(esp_random() | 1);
+    return true;
+}
+
+const char* AudioEngine::synthPadName(uint8_t idx) {
+    static const char* N[8] = {"KICK", "SNARE", "HAT", "OPEN HAT",
+                               "TOM", "CLAP", "ZAP", "RISER"};
+    return idx > 7 ? "-" : N[idx];
+}
+
 void AudioEngine::synthNoteOn(uint8_t note, uint8_t velocity) {
     for (int i = 0; i < SYNTH_MAX_VOICES; i++) {
         if (!synth_[i].active) {
@@ -478,6 +496,26 @@ void AudioEngine::metroStart(float bpm, uint8_t beatsPerBar) {
 }
 
 void AudioEngine::metroStop() { metroOn_.store(false); }
+
+/* ---------------- drum engine (voices rendered in taskMixer) -------- */
+void AudioEngine::drumsStart(float bpm, uint8_t pattern) {
+    float b = bpm < 50 ? 50 : (bpm > 240 ? 240 : bpm);
+    drumsBpm_.store(b);
+    drumPattern_ = pattern;
+    drumLen_ = (uint32_t)(AUDIO_SAMPLE_RATE * 60.0f / b);
+    drumPos_ = 0;
+    drumTotal_ = 0;
+    drumBeatIdx_ = 0;
+    kickEnv_ = 1;
+    kickT_ = 1;
+    snareT_ = 1;
+    hatT_ = 1;
+    drumsPosMs_.store(0);
+    drumPhase_.store(0);
+    drumsOn_.store(true);
+}
+
+void AudioEngine::drumsStop() { drumsOn_.store(false); }
 
 /* ================================================================== */
 /* Mixer (Core 1, highest priority): player + sfx + synth + click      */
@@ -570,6 +608,62 @@ void taskMixer(void* arg) {
             }
         }
 
+        /* synthesized drum engine: kick / snare / hat, master beat clock */
+        if (e->drumsOn_.load()) {
+            float drumGain = e->volSfx_.load() * e->volMaster_.load();
+            uint32_t half = e->drumLen_ / 2;
+            for (int i = 0; i < AUDIO_MIX_FRAMES; i++) {
+                uint32_t posInHalf = e->drumPos_ % half;
+                if (posInHalf == 0) {
+                    e->hatT_ = 0;                       /* hat on every 1/8 */
+                    if (e->drumPos_ == 0) {             /* strong beat */
+                        e->kickPhase_ = 0;
+                        e->kickT_ = 0;
+                        e->kickEnv_ = 1;
+                        if (e->drumBeatIdx_ % 2 == 1) e->snareT_ = 0;  /* backbeat */
+                        e->drumBeatIdx_++;
+                    }
+                }
+
+                float mix = 0;
+                /* kick: pitched sine sweep 120 -> 45 Hz */
+                if (e->kickT_ < 1.0f) {
+                    float t = e->kickT_;
+                    float f = 45.0f + 110.0f * expf(-t * 38.0f);
+                    e->kickPhase_ += f / (float)AUDIO_SAMPLE_RATE;
+                    if (e->kickPhase_ >= 1) e->kickPhase_ -= 1;
+                    mix += sinf(e->kickPhase_ * 2 * PI) * expf(-t * 26.0f);
+                    e->kickT_ += 1.0f / AUDIO_SAMPLE_RATE;
+                }
+                /* snare: LCG noise + 190 Hz body */
+                if (e->snareT_ < 1.0f) {
+                    float t = e->snareT_;
+                    e->drumNoise_ = e->drumNoise_ * 1664525u + 1013904223u;
+                    float n = (float)((int32_t)e->drumNoise_ >> 9) / 8388608.0f;
+                    float body = sinf(t * 190.0f * 2 * PI) * 0.45f;
+                    mix += (n * 0.75f + body) * expf(-t * 30.0f) * 0.8f;
+                    e->snareT_ += 1.0f / AUDIO_SAMPLE_RATE;
+                }
+                /* hat: short bright noise */
+                if (e->hatT_ < 1.0f) {
+                    float t = e->hatT_;
+                    e->drumNoise_ = e->drumNoise_ * 48271u + 11u;
+                    float n = (float)((int32_t)e->drumNoise_ >> 10) / 4194304.0f;
+                    mix += n * expf(-t * 90.0f) * 0.30f;
+                    e->hatT_ += 1.0f / AUDIO_SAMPLE_RATE;
+                }
+
+                acc[i * 2] += (int32_t)(mix * 9500 * drumGain);
+                acc[i * 2 + 1] += (int32_t)(mix * 9500 * drumGain);
+
+                e->drumPos_++;
+                e->drumTotal_++;
+                if (e->drumPos_ >= e->drumLen_) e->drumPos_ = 0;
+            }
+            e->drumsPosMs_.store((uint32_t)((uint64_t)e->drumTotal_ * 1000 / AUDIO_SAMPLE_RATE));
+            e->drumPhase_.store((float)e->drumPos_ / e->drumLen_);
+        }
+
         /* volumes, mute, clamp */
         bool muted = e->muted_.load();
         for (int i = 0; i < AUDIO_MIX_FRAMES * 2; i++) {
@@ -577,6 +671,69 @@ void taskMixer(void* arg) {
             if (v > 32000) v = 32000;
             if (v < -32000) v = -32000;
             out[i] = (int16_t)v;
+        }
+
+        /* synthesized pad voices */
+        for (int v = 0; v < 2; v++) {
+            AudioEngine::PadVoice& pv = e->pads_[v];
+            if (pv.type == 255) continue;
+            float pg = e->volSfx_.load() * e->volMaster_.load();
+            for (int i = 0; i < AUDIO_MIX_FRAMES && pv.type != 255; i++) {
+                float t = pv.t;
+                float smp = 0;
+                pv.seed = pv.seed * 1664525u + 1013904223u;
+                float n = (float)((int32_t)pv.seed >> 9) / 8388608.0f;
+                switch (pv.type) {
+                    case 0: {  /* kick */
+                        float f = 45.0f + 110.0f * expf(-t * 38.0f);
+                        pv.phase += f / (float)AUDIO_SAMPLE_RATE;
+                        if (pv.phase >= 1) pv.phase -= 1;
+                        smp = sinf(pv.phase * 2 * PI) * expf(-t * 26.0f);
+                        break;
+                    }
+                    case 1: {  /* snare */
+                        float body = sinf(t * 190.0f * 2 * PI) * 0.45f;
+                        smp = (n * 0.75f + body) * expf(-t * 30.0f) * 0.8f;
+                        break;
+                    }
+                    case 2: smp = n * expf(-t * 90.0f) * 0.4f; break;            /* hat */
+                    case 3: smp = n * expf(-t * 18.0f) * 0.4f; break;            /* open hat */
+                    case 4: {  /* tom: 200 -> 90 Hz */
+                        float f = 90.0f + 110.0f * expf(-t * 22.0f);
+                        pv.phase += f / (float)AUDIO_SAMPLE_RATE;
+                        if (pv.phase >= 1) pv.phase -= 1;
+                        smp = sinf(pv.phase * 2 * PI) * expf(-t * 12.0f);
+                        break;
+                    }
+                    case 5: {  /* clap: three bursts */
+                        float env = 0;
+                        for (int b = 0; b < 3; b++) {
+                            float t0 = b * 0.012f;
+                            if (t >= t0 && t < t0 + 0.010f) env = 1.0f - (t - t0) / 0.010f;
+                        }
+                        smp = n * env * 0.9f;
+                        break;
+                    }
+                    case 6: {  /* zap: 1400 -> 120 Hz sweep */
+                        float f = 120.0f + 1280.0f * expf(-t * 30.0f);
+                        pv.phase += f / (float)AUDIO_SAMPLE_RATE;
+                        if (pv.phase >= 1) pv.phase -= 1;
+                        smp = sinf(pv.phase * 2 * PI) * expf(-t * 24.0f) * 0.8f;
+                        break;
+                    }
+                    case 7: {  /* riser: noise swelling + sine sweep up */
+                        float f = 200.0f + 1600.0f * t;
+                        pv.phase += f / (float)AUDIO_SAMPLE_RATE;
+                        if (pv.phase >= 1) pv.phase -= 1;
+                        smp = (n * 0.5f + sinf(pv.phase * 2 * PI) * 0.5f) * sinf((float)M_PI * fminf(t * 1.2f, 1.0f)) * 0.7f;
+                        break;
+                    }
+                }
+                acc[i * 2] += (int32_t)(smp * 11000 * pg);
+                acc[i * 2 + 1] += (int32_t)(smp * 11000 * pg);
+                pv.t += 1.0f / AUDIO_SAMPLE_RATE;
+                if (pv.t >= 1.0f) pv.type = 255;
+            }
         }
 
         /* spectrum snapshot for the UI (mono sum) */

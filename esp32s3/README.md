@@ -46,9 +46,9 @@
 
 | Режим | Управление | Рекорд |
 |---|---|---|
-| Live Metal Avatar | живой сигнал гитары: ритм палм-мьютов, соло, киллсвитч | `avatar_best` |
-| Riff Runner | низкие ноты - пригнуться, высокие - прыжок, атака - выстрел; дублирование выносной кнопкой и тапом | `runner_best` |
-| Rhythm Challenge | удар медиатором, выносной кнопкой или энкодером точно в долю, множитель x2..x16 | `rhythm_best` |
+| Live Metal Avatar | встроенные HD-профили Chrome Kitty и Cyber Skull (в PSRAM, челюсть черепа открывается от громкости), частицы: искры + ударные кольца на атаках и OVERDRIVE | `avatar_best` |
+| Riff Runner | шипы - прыжок, лазерные ворота - подкат палм-мьютом, монолиты - разбиваются звуковой волной; synthwave-параллакс; кнопка/тап дублируют | `runner_best` |
+| Rhythm Challenge | трасса синхронизирована с аудио-часами: синтезированные бочка/снейр/хэт (Core 1) или драм-луп из /drums через PCM5102A; PERFECT - белая вспышка + импульс WS2812B, GOOD - серебристая, MISS - тряска экрана | `rhythm_best` |
 
 Рекорды и выбранная сложность хранятся в `/system/records.json`.
 Спрайты аватара - `/avatars/<профиль>/` (.bmp/.bin RGB565 + `profile.json` с состояниями
@@ -71,9 +71,10 @@ idle, smile, rage, solo, sleep, strobe); переключение профиле
 ## Сборка
 
 ```bash
-pio run
+pio run                # прошивка (env:guitaros_s3)
 pio run -t upload
 pio device monitor
+pio run -e sdl_sim     # SDL2-симулятор для десктопа (см. ../test_preview/README.md)
 ```
 
 Custom board `guitaros_s3_n16r8`, `partitions.csv` (2 x 6.25 MB OTA + 3.6 MB LittleFS),

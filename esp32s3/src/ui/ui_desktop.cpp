@@ -54,6 +54,7 @@ static bool lowWarned_ = false;
 static bool booted_ = false;
 static bool dnd_ = false;
 static bool sleeping_ = false;
+static bool ecoApplied_ = false;
 static uint32_t lastInputMs_ = 0;
 static uint32_t lastEncClickMs_ = 0;
 static bool encClickPending_ = false;
@@ -385,6 +386,15 @@ static void slow_timer_cb(lv_timer_t*) {
     launcher::refreshLive();
     sleepCheck();
 
+    /* ECO mode transitions: clamp screen, restore on exit */
+    bool eco = battery.eco();
+    if (eco != ecoApplied_) {
+        ecoApplied_ = eco;
+        SysConfig c = storage.getConfig();
+        setBrightness(c.brightness);
+        toast(eco ? "ECO MODE: LED 30%, screen 50%" : "ECO MODE OFF", 2600);
+    }
+
     /* critical battery popup */
     if (battery.critical() && !lowWarned_) {
         lowWarned_ = true;
@@ -405,6 +415,8 @@ static void slow_timer_cb(lv_timer_t*) {
 /* Brightness / rotation                                               */
 /* ================================================================== */
 void setBrightness(uint8_t v) {
+    /* ECO: the screen is capped at 50 % below 3.35 V */
+    if (battery.eco() && v > 128) v = 128;
     ledcWrite(TFT_BL_PWM_CH, v);
 }
 
@@ -500,6 +512,12 @@ bool begin() {
     /* chrome icon atlas */
     chrome::renderIcons();
 
+    /* SD hot-swap notifications */
+    storage.setOnSdChange([](bool present) {
+        ui::toast(present ? "SD CARD MOUNTED" : "SD LOST -> LITTLEFS", 3000);
+        storage.log(present ? "ui: SD mounted" : "ui: SD lost, LittleFS active");
+    });
+
     /* boot splash first */
     boot::begin();
 
@@ -516,6 +534,7 @@ bool begin() {
 
     shade::buildBelowChrome();
     statusbar::build();
+    shade::buildDragStrip();   /* finger-follow drag surface above the bar */
     buildPill();
     shade::buildAboveChrome();
 

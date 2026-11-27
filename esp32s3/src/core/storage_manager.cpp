@@ -28,21 +28,85 @@ bool StorageManager::begin() {
 }
 
 bool StorageManager::remount() {
-    return withSD([this]() -> bool {
+    bool ok = withSD([this]() -> bool {
         SD.end();
         sdSPI_.end();
         delay(20);
         sdSPI_.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-        bool ok = SD.begin(PIN_SD_CS, sdSPI_, SD_SPI_FREQ, SD_MOUNT, 5, false);
-        if (ok && !sdOK_) {
-            sdOK_ = true;
-            mountPoint_ = SD_MOUNT;
-            ensureTree();
-            deployWWW();
-            loadConfigNow();
-        }
-        return ok;
+        return SD.begin(PIN_SD_CS, sdSPI_, SD_SPI_FREQ, SD_MOUNT, 5, false);
     });
+    if (ok) {
+        sdOK_ = true;
+        mountPoint_ = SD_MOUNT;
+        ensureTree();
+        deployWWW();
+        /* keep the RAM config authoritative: persist it back to SD */
+        saveConfigFile();
+        log("SD remounted manually");
+        if (sdChangeCb_) sdChangeCb_(true);
+    }
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* Hot-swap: SD yanked by vibration -> instant LittleFS fallback       */
+/* ------------------------------------------------------------------ */
+void StorageManager::doSdLost() {
+    log("SD removed at runtime -> switching to LittleFS");
+    withSD([this]() -> bool { SD.end(); return true; });
+    sdOK_ = false;
+    mountPoint_ = FS_MOUNT;
+    if (!fsOK_) {
+        fsOK_ = LittleFS.begin(true, FS_MOUNT);
+    }
+    /* seed the fallback tree so logs/records/web keep working; the RAM
+       copy of the config stays authoritative and is written through on
+       the next update */
+    ensureTree();
+    deployWWW();
+    saveConfigFile();
+    if (sdChangeCb_) sdChangeCb_(false);
+}
+
+void StorageManager::trySdRecovery() {
+    bool ok = withSD([this]() -> bool {
+        sdSPI_.end();
+        delay(10);
+        sdSPI_.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+        return SD.begin(PIN_SD_CS, sdSPI_, SD_SPI_FREQ, SD_MOUNT, 5, false);
+    });
+    if (ok) {
+        sdOK_ = true;
+        mountPoint_ = SD_MOUNT;
+        ensureTree();
+        deployWWW();
+        saveConfigFile();   /* RAM config is authoritative */
+        log("SD re-inserted and mounted");
+        if (sdChangeCb_) sdChangeCb_(true);
+    }
+}
+
+void StorageManager::healthCheck() {
+    uint32_t now = millis();
+    if (sdOK_) {
+        /* probe cadence 2 s: SD.cardType() is cached in the Arduino core
+           and does not see a yanked card, so touch the bus with a tiny
+           read instead; two consecutive failures = card gone */
+        if (now - lastHealthMs_ < 2000) return;
+        bool ok = exists(path(FILE_LOGS));
+        if (!ok && SD.cardType() == CARD_NONE) ok = false;  /* cached hint */
+        if (!ok) probeFails_++;
+        else probeFails_ = 0;
+        if (probeFails_ >= 2) {
+            probeFails_ = 0;
+            doSdLost();
+        }
+        lastRecoveryMs_ = now;
+    } else if (fsOK_ && now - lastRecoveryMs_ > 10000) {
+        lastRecoveryMs_ = now;
+        trySdRecovery();
+    }
+    lastHealthMs_ = now;
 }
 
 bool StorageManager::ensureTree() {
@@ -206,6 +270,7 @@ void StorageManager::configToJson(JsonDocument& doc) {
     doc["screen"]["orientation"] = cfg_.displayOrientation;
     doc["guitar"]["gain"] = cfg_.guitarGain;
     doc["guitar"]["gate"] = cfg_.gate;
+    doc["guitar"]["agc"] = cfg_.agcEnabled;
     doc["guitar"]["rageThresh"] = cfg_.rageThresh;
     doc["guitar"]["soloHz"] = cfg_.soloHz;
     doc["led"]["count"] = cfg_.ledCount;
@@ -240,6 +305,7 @@ void StorageManager::configFromJson(JsonDocument& doc) {
     cfg_.sleepTimeoutSec = doc["screen"]["sleepSec"] | 0;
     cfg_.guitarGain = doc["guitar"]["gain"] | 1.0f;
     cfg_.gate = doc["guitar"]["gate"] | 0.02f;
+    cfg_.agcEnabled = doc["guitar"]["agc"] | true;
     cfg_.rageThresh = doc["guitar"]["rageThresh"] | 0.45f;
     cfg_.soloHz = doc["guitar"]["soloHz"] | 350.0f;
     cfg_.ledCount = doc["led"]["count"] | LED_DEFAULT_COUNT;

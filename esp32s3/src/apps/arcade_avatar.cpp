@@ -1,12 +1,15 @@
 /**
  * Arcade mode 1: Live Metal Avatar.
- * Chrome 2.5D character reacting to the live guitar signal: breathing,
- * blinking, headbanging on palm-mutes, orbit rings accelerating with
- * loudness, white lasers on solos, screen glitch on the killswitch.
- * Combo/overdrive scoring with a shockwave + sample drop at 100%.
- * Custom sprite sets from /avatars/<profile>/ are supported.
+ * Two built-in high-detail profiles (Chrome Kitty, Cyber Skull) are
+ * pre-rendered into PSRAM at startup and composited per frame; custom
+ * sprite sets from /avatars/<profile>/ are still supported. Reacts to
+ * the live guitar signal: headbangs on palm-mutes, the skull jaw opens
+ * with the volume, orbit rings accelerate with loudness, laser eyes on
+ * solos, glitch on the killswitch, silver spark bursts + shock rings on
+ * pick attacks and OVERDRIVE explosions.
  */
 #include "arcade_common.h"
+#include "avatar_builtin.h"
 #include "ui_desktop.h"
 #include "ui_theme.h"
 #include "gfx.h"
@@ -36,6 +39,8 @@ struct AvatarProfile {
     String name;
     uint8_t fps = 24;
     bool hasJson = false;
+    bool builtin = false;
+    uint8_t builtinId = 0;
     std::vector<String> frames[ST_COUNT];
 };
 
@@ -74,40 +79,87 @@ static uint32_t explodeUntil_ = 0;
 static uint16_t perfectHits_ = 0;
 
 /* ================================================================== */
-/* FX particles                                                        */
+/* Particle system: silver sparks + shock rings                        */
 /* ================================================================== */
-struct Particle { float x, y, vx, vy, life; };
-static Particle sparks_[14];
+struct Spark {
+    float x, y, vx, vy, life;    /* life 1 -> 0 */
+    uint8_t size;
+};
+struct ShockRing {
+    float x, y, r, life;
+};
+static const int MAX_SPARKS = 48;
+static const int MAX_RINGS = 5;
+static Spark sparks_[MAX_SPARKS];
+static ShockRing rings_[MAX_RINGS];
 
-static void resetSparks() {
-    for (int i = 0; i < 14; i++) {
-        sparks_[i].x = 30 + (i % 2) * 180 + (esp_random() % 30 - 15);
-        sparks_[i].y = 210 + esp_random() % 30;
-        sparks_[i].vy = -(0.6f + (esp_random() % 100) / 100.0f);
-        sparks_[i].vx = ((esp_random() % 20) - 10) / 30.0f;
-        sparks_[i].life = 0.4f + (esp_random() % 60) / 100.0f;
+static void spawnBurst(float x, float y, int n, float power) {
+    for (int i = 0; i < MAX_SPARKS && n > 0; i++) {
+        Spark& s = sparks_[i];
+        if (s.life > 0) continue;
+        float ang = (esp_random() % 3600) / 572.95f;   /* 0..2pi */
+        float spd = 1.4f + (esp_random() % 100) / 100.0f * 3.2f * (0.6f + power);
+        s.x = x;
+        s.y = y;
+        s.vx = cosf(ang) * spd;
+        s.vy = sinf(ang) * spd - 1.2f;                 /* slight upward bias */
+        s.life = 0.7f + (esp_random() % 40) / 100.0f;
+        s.size = 1 + esp_random() % 3;
+        n--;
     }
 }
 
-static void drawSparks(uint32_t now) {
-    static uint32_t lastT = 0;
-    float dt = (lastT && now > lastT) ? (now - lastT) : 33;
-    lastT = now;
-    for (int i = 0; i < 14; i++) {
-        Particle& p = sparks_[i];
-        p.y += p.vy * dt * 0.06f;
-        p.x += p.vx * dt * 0.06f;
-        p.life -= dt * 0.0012f;
-        if (p.life <= 0 || p.y < 40) {
-            p.x = 30 + (i % 2) * 180 + (esp_random() % 30 - 15);
-            p.y = 210;
-            p.life = 0.5f + (esp_random() % 50) / 100.0f;
-        }
-        uint16_t c = gfx::mix(gfx::lv565(0xFFFFFF), gfx::lv565(0x707070), 1.0f - p.life);
-        g.fillCircle((int)p.x, (int)p.y, 2 + (int)(p.life * 3), c);
+static void spawnShock(float x, float y) {
+    for (int i = 0; i < MAX_RINGS; i++) {
+        ShockRing& r = rings_[i];
+        if (r.life > 0) continue;
+        r.x = x;
+        r.y = y;
+        r.r = 6;
+        r.life = 1;
+        return;
     }
 }
 
+static void updateParticles(float dt) {
+    for (int i = 0; i < MAX_SPARKS; i++) {
+        Spark& s = sparks_[i];
+        if (s.life <= 0) continue;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.vy += 4.5f * dt;              /* gravity */
+        s.vx *= (1.0f - 0.6f * dt);     /* drag */
+        s.life -= dt * 1.4f;
+    }
+    for (int i = 0; i < MAX_RINGS; i++) {
+        ShockRing& r = rings_[i];
+        if (r.life <= 0) continue;
+        r.r += 95.0f * dt;
+        r.life -= dt * 1.8f;
+    }
+}
+
+static void drawParticles() {
+    for (int i = 0; i < MAX_SPARKS; i++) {
+        Spark& s = sparks_[i];
+        if (s.life <= 0) continue;
+        uint16_t c;
+        if (s.life > 0.66f) c = gfx::lv565(0xFFFFFF);
+        else if (s.life > 0.33f) c = gfx::lv565(0xE0E0E0);
+        else c = gfx::mix(gfx::lv565(0xE0E0E0), gfx::lv565(0x303030), 1.0f - s.life / 0.33f);
+        g.fillRect((int)s.x, (int)s.y, (int)s.x + s.size - 1, (int)s.y + s.size - 1, c);
+    }
+    for (int i = 0; i < MAX_RINGS; i++) {
+        ShockRing& r = rings_[i];
+        if (r.life <= 0) continue;
+        uint16_t c = gfx::mix(gfx::lv565(0xFFFFFF), gfx::lv565(0x282828), 1.0f - r.life);
+        g.arc((int)r.x, (int)r.y, (int)r.r, 0, 360, r.life > 0.5f ? 2 : 1, c);
+    }
+}
+
+/* ================================================================== */
+/* FX: Zzz, lasers, glitch                                             */
+/* ================================================================== */
 static void drawZzz(uint32_t t) {
     for (int i = 0; i < 3; i++) {
         float ph = (t / 700.0f) + i * 0.33f;
@@ -137,191 +189,6 @@ static void drawGlitch() {
         uint16_t c = (esp_random() & 1) ? gfx::lv565(0xFFFFFF) : gfx::lv565(0x909090);
         g.fillRect(x, y, x + w, y + h, c);
     }
-}
-
-static void drawExplosion(uint32_t now) {
-    if (now >= explodeUntil_) return;
-    float t = 1.0f - (float)(explodeUntil_ - now) / 900.0f;
-    int r = (int)(t * 220);
-    if (r > 14) g.arc(120, 120, r - 7, 0, 360, 10, gfx::lv565(0xFFFFFF));
-    if (r > 30) g.arc(120, 120, r - 28, 0, 360, 6, gfx::lv565(0xB0B0B0));
-    if (t > 0.9f) g.fillRect(0, 0, 239, CV_H - 1, gfx::lv565(0xFFFFFF));
-}
-
-/* ================================================================== */
-/* Procedural chrome characters                                        */
-/* ================================================================== */
-struct FaceParams {
-    AvState st;
-    uint32_t t;
-    float rms;
-    float beatPhase;
-    float bangAmt;
-    float onsetFlash;
-    bool blink;
-    float breath;
-};
-
-static void drawKitty(uint16_t* b, const FaceParams& p) {
-    (void)b;
-    int hx = 120;
-    int hy = 118 + (int)(sinf(p.beatPhase * 2 * M_PI) * 7 * p.bangAmt);
-    int breathe = (int)(p.breath * 2);
-    int rx = 76, ry = 62 + breathe;
-
-    /* ears + head: vertical chrome gradient */
-    g.fillTri(hx - 62, hy - 34, hx - 40, hy - 64, hx - 18, hy - 46, gfx::lv565(0xE8E8E8));
-    g.fillTri(hx + 62, hy - 34, hx + 40, hy - 64, hx + 18, hy - 46, gfx::lv565(0xE8E8E8));
-    g.fillTri(hx - 54, hy - 38, hx - 40, hy - 56, hx - 27, hy - 44, gfx::lv565(0x8A8A8A));
-    g.fillTri(hx + 54, hy - 38, hx + 40, hy - 56, hx + 27, hy - 44, gfx::lv565(0x8A8A8A));
-    g.ellipseGradient(hx, hy, rx, ry, gfx::lv565(0xFAFAFA), gfx::lv565(0x9A9A9A));
-
-    /* chrome bow */
-    g.fillTri(hx - 78, hy - 40, hx - 60, hy - 56, hx - 56, hy - 30, gfx::lv565(0xD8D8D8));
-    g.fillTri(hx - 40, hy - 40, hx - 56, hy - 56, hx - 56, hy - 30, gfx::lv565(0xB4B4B4));
-    g.fillCircle(hx - 58, hy - 44, 6, gfx::lv565(0xF0F0F0));
-    g.fillCircle(hx - 58, hy - 44, 3, gfx::lv565(0x808080));
-
-    int ex0 = hx - 30, ex1 = hx + 30;
-    int ey = hy - 8;
-    if (p.st == ST_SLEEP) {
-        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
-        g.thickLine(ex1 - 8, ey, ex1 + 8, ey, 3, gfx::lv565(0x101010));
-    } else if (p.st == ST_SMILE && p.blink) {
-        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
-        g.fillEllipse(ex1, ey, 8, 11, gfx::lv565(0x101010));
-    } else if (p.st == ST_RAGE) {
-        g.fillEllipse(ex0, ey, 9, 12, gfx::lv565(0x101010));
-        g.fillEllipse(ex1, ey, 9, 12, gfx::lv565(0x101010));
-        g.arc(ex0, ey, 14, 0, 360, 3, gfx::lv565(0xFFFFFF));
-        g.arc(ex1, ey, 14, 0, 360, 3, gfx::lv565(0xFFFFFF));
-        g.thickLine(ex0 - 12, ey - 18, ex0 + 10, ey - 10, 5, gfx::lv565(0x101010));
-        g.thickLine(ex1 + 12, ey - 18, ex1 - 10, ey - 10, 5, gfx::lv565(0x101010));
-    } else if (p.st == ST_SOLO) {
-        g.fillEllipse(ex0, ey, 9, 12, gfx::lv565(0xFFFFFF));
-        g.fillEllipse(ex1, ey, 9, 12, gfx::lv565(0xFFFFFF));
-        drawLasers(ex0, ey, ex1, ey);
-    } else if (p.blink) {
-        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
-        g.thickLine(ex1 - 8, ey, ex1 + 8, ey, 3, gfx::lv565(0x101010));
-    } else {
-        g.fillEllipse(ex0, ey, 8, 11, gfx::lv565(0x101010));
-        g.fillEllipse(ex1, ey, 8, 11, gfx::lv565(0x101010));
-        g.fillCircle(ex0 - 2, ey - 3, 2, gfx::lv565(0xC8C8C8));
-        g.fillCircle(ex1 - 2, ey - 3, 2, gfx::lv565(0xC8C8C8));
-    }
-
-    g.fillEllipse(hx, hy + 12, 6, 4, gfx::lv565(0xB4B4B4));
-
-    int my = hy + 26;
-    if (p.st == ST_RAGE || (p.st == ST_SOLO && p.rms > 0.2f)) {
-        g.fillEllipse(hx, my, 16, 12, gfx::lv565(0x101010));
-        g.fillRect(hx - 12, my - 12, hx - 4, my - 8, gfx::lv565(0xE8E8E8));
-        g.fillRect(hx + 4, my - 12, hx + 12, my - 8, gfx::lv565(0xE8E8E8));
-    } else if (p.st == ST_SLEEP) {
-        g.fillEllipse(hx, my, 5, 5 + (int)(p.breath * 2), gfx::lv565(0x101010));
-    } else {
-        g.thickLine(hx - 14, my - 4, hx - 4, my + 2, 3, gfx::lv565(0x101010));
-        g.thickLine(hx + 14, my - 4, hx + 4, my + 2, 3, gfx::lv565(0x101010));
-        g.thickLine(hx - 4, my + 2, hx + 4, my + 2, 3, gfx::lv565(0x101010));
-    }
-
-    for (int i = -1; i <= 1; i++) {
-        g.thickLine(hx - 30, hy + 8 + i * 8, hx - 68, hy + 2 + i * 12, 2, gfx::lv565(0x181818));
-        g.thickLine(hx + 30, hy + 8 + i * 8, hx + 68, hy + 2 + i * 12, 2, gfx::lv565(0x181818));
-    }
-}
-
-static void drawSkull(uint16_t* b, const FaceParams& p) {
-    (void)b;
-    int hx = 120;
-    int hy = 106 + (int)(sinf(p.beatPhase * 2 * M_PI) * 8 * p.bangAmt);
-
-    g.ellipseGradient(hx, hy, 72, 62, gfx::lv565(0xE8E8E8), gfx::lv565(0x909090));
-    g.fillRect(hx - 34, hy + 44, hx + 34, hy + 76, gfx::lv565(0xB4B4B4));
-    g.thickLine(hx - 34, hy + 44, hx + 34, hy + 44, 2, gfx::lv565(0x303030));
-    for (int i = 0; i < 4; i++)
-        g.fillRect(hx - 28 + i * 16, hy + 48, hx - 18 + i * 16, hy + 62, gfx::lv565(0x101010));
-
-    uint16_t eyeC = (p.st == ST_SOLO) ? gfx::lv565(0xFFFFFF) : gfx::lv565(0x101010);
-    g.fillEllipse(hx - 28, hy - 8, 18, 22, gfx::lv565(0x101010));
-    g.fillEllipse(hx + 28, hy - 8, 18, 22, gfx::lv565(0x101010));
-    if (p.st == ST_RAGE || p.st == ST_SOLO) {
-        g.fillEllipse(hx - 28, hy - 8, 10, 12, eyeC);
-        g.fillEllipse(hx + 28, hy - 8, 10, 12, eyeC);
-        g.arc(hx - 28, hy - 8, 22, 0, 360, 2, gfx::lv565(0xC8C8C8));
-        g.arc(hx + 28, hy - 8, 22, 0, 360, 2, gfx::lv565(0xC8C8C8));
-        if (p.st == ST_SOLO) drawLasers(hx - 28, hy - 8, hx + 28, hy - 8);
-    }
-
-    g.fillTri(hx, hy + 6, hx - 8, hy + 24, hx + 8, hy + 24, gfx::lv565(0x101010));
-
-    for (int i = 0; i < 5; i++) {
-        g.thickLine(6, 60 + i * 18, 20, 60 + i * 18, 2, gfx::lv565(0x909090));
-        g.thickLine(234, 60 + i * 18, 220, 60 + i * 18, 2, gfx::lv565(0x909090));
-    }
-}
-
-static void drawBongo(uint16_t* b, const FaceParams& p) {
-    (void)b;
-    int hx = 120, hy = 78;
-    g.fillTri(hx - 40, hy - 26, hx - 28, hy - 52, hx - 14, hy - 28, gfx::lv565(0xD0D0D0));
-    g.fillTri(hx + 40, hy - 26, hx + 28, hy - 52, hx + 14, hy - 28, gfx::lv565(0xD0D0D0));
-    g.ellipseGradient(hx, hy, 52, 44, gfx::lv565(0xE8E8E8), gfx::lv565(0x989898));
-    int ey = hy - 4;
-    if (p.st == ST_SLEEP) {
-        g.thickLine(hx - 29, ey, hx - 15, ey, 3, gfx::lv565(0x101010));
-        g.thickLine(hx + 15, ey, hx + 29, ey, 3, gfx::lv565(0x101010));
-    } else {
-        g.fillEllipse(hx - 22, ey, 7, 9, gfx::lv565(0x101010));
-        g.fillEllipse(hx + 22, ey, 7, 9, gfx::lv565(0x101010));
-    }
-    g.fillEllipse(hx, hy + 10, 5, 4, gfx::lv565(0x8A8A8A));
-
-    int dy = 178;
-    g.ellipseGradient(120, dy + 26, 62, 14, gfx::lv565(0x787878), gfx::lv565(0x404040));
-    g.fillRect(58, dy, 182, dy + 26, gfx::lv565(0x585858));
-    g.ellipseGradient(120, dy, 62, 14, gfx::lv565(0xE0E0E0), gfx::lv565(0xA0A0A0));
-    g.ellipseGradient(120, dy, 52, 11, gfx::lv565(0xB8B8B8), gfx::lv565(0x808080));
-
-    uint32_t slot = (uint32_t)(p.beatPhase * 4) & 1;
-    float hitL = (slot == 0) ? sinf(p.beatPhase * 8 * M_PI) : 0;
-    float hitR = (slot == 1) ? sinf(p.beatPhase * 8 * M_PI) : 0;
-    int p0y = 128 + (int)(fabsf(hitL) * 26);
-    int p1y = 128 + (int)(fabsf(hitR) * 26);
-    g.fillCircle(62, p0y, 16, gfx::lv565(0xD8D8D8));
-    g.fillCircle(178, p1y, 16, gfx::lv565(0xD8D8D8));
-    g.thickLine(62, p0y + 14, 90, dy + 2, 4, gfx::lv565(0x606060));
-    g.thickLine(178, p1y + 14, 150, dy + 2, 4, gfx::lv565(0x606060));
-
-    if (p.st == ST_SOLO) {
-        g.fillEllipse(120, hy + 30, 14, 10, gfx::lv565(0x101010));
-        g.arc(hx - 22, ey, 11, 0, 360, 2, gfx::lv565(0xFFFFFF));
-        g.arc(hx + 22, ey, 11, 0, 360, 2, gfx::lv565(0xFFFFFF));
-    }
-}
-
-static void renderProcedural(const FaceParams& p) {
-    switch (style_) {
-        case CH_SKULL: drawSkull(buf_, p); break;
-        case CH_BONGO: drawBongo(buf_, p); break;
-        default: drawKitty(buf_, p); break;
-    }
-    drawExplosion(p.t);
-}
-
-static void applyStateFx(const FaceParams& p) {
-    if (p.st == ST_RAGE) {
-        drawSparks(p.t);
-    } else if (p.st == ST_SLEEP) {
-        drawZzz(p.t);
-    } else if (p.st == ST_SOLO) {
-        drawLasers(60, 110, 180, 110);
-    } else if (p.st == ST_STROBE) {
-        for (int i = 0; i < CV_W * CV_H; i++) buf_[i] ^= 0xFFFF;
-        drawGlitch();
-    }
-    drawExplosion(p.t);
 }
 
 /* ================================================================== */
@@ -462,19 +329,27 @@ static void detectStyle(const String& name) {
 
 static void scanProfiles() {
     profiles_.clear();
+    /* built-in HD profiles first: out-of-the-box without an SD card */
+    AvatarProfile kit;
+    kit.name = "chrome_kitty";
+    kit.builtin = true;
+    kit.builtinId = avatar_builtin::BUILTIN_KITTY;
+    profiles_.push_back(kit);
+
+    AvatarProfile sk;
+    sk.name = "cyber_skull";
+    sk.builtin = true;
+    sk.builtinId = avatar_builtin::BUILTIN_SKULL;
+    profiles_.push_back(sk);
+
     std::vector<DirEntry> entries;
     storage.listDir(storage.path(DIR_AVATARS), entries);
     for (auto& e : entries) {
         if (!e.isDir) continue;
+        if (e.name == "chrome_kitty" || e.name == "cyber_skull") continue;  /* no dupes */
         AvatarProfile p;
         p.dir = storage.path(DIR_AVATARS) + "/" + e.name;
         p.name = e.name;
-        profiles_.push_back(p);
-    }
-    if (profiles_.empty()) {
-        AvatarProfile p;
-        p.dir = storage.path(DIR_AVATARS);
-        p.name = "procedural";
         profiles_.push_back(p);
     }
     String want = storage.getConfig().avatarProfile;
@@ -489,21 +364,26 @@ static void loadProfile(int idx) {
     curProfile_ = idx;
     AvatarProfile& p = profiles_[idx];
 
-    detectStyle(p.name);
-    p.hasJson = false;
-    for (int s = 0; s < ST_COUNT; s++) p.frames[s].clear();
-    p.fps = 24;
-
-    String jsonPath = p.dir + "/profile.json";
-    String data;
-    if (storage.readFileToString(jsonPath, data)) {
-        JsonDocument doc;
-        if (!deserializeJson(doc, data)) {
-            p.hasJson = true;
-            p.fps = doc["fps"] | 24;
-            for (int s = 0; s < ST_COUNT; s++) {
-                JsonArray arr = doc["states"][STATE_KEYS[s]].as<JsonArray>();
-                for (const char* fn : arr) p.frames[s].push_back(p.dir + "/" + fn);
+    if (p.builtin) {
+        avatar_builtin::init();
+        p.fps = 30;
+        p.hasJson = false;
+    } else {
+        detectStyle(p.name);
+        p.hasJson = false;
+        for (int s = 0; s < ST_COUNT; s++) p.frames[s].clear();
+        p.fps = 24;
+        String jsonPath = p.dir + "/profile.json";
+        String data;
+        if (storage.readFileToString(jsonPath, data)) {
+            JsonDocument doc;
+            if (!deserializeJson(doc, data)) {
+                p.hasJson = true;
+                p.fps = doc["fps"] | 24;
+                for (int s = 0; s < ST_COUNT; s++) {
+                    JsonArray arr = doc["states"][STATE_KEYS[s]].as<JsonArray>();
+                    for (const char* fn : arr) p.frames[s].push_back(p.dir + "/" + fn);
+                }
             }
         }
     }
@@ -535,6 +415,10 @@ static void explode() {
     combo_ = 0;
     explodeUntil_ = millis() + 900;
     arcade::saveBest("avatar_best", (int)score_);
+    /* OVERDRIVE shockwave: double ring + heavy spark burst */
+    spawnShock(120, 110);
+    spawnShock(120, 110);
+    spawnBurst(120, 110, 26, 1.6f);
     String s = storage.randomSample();
     if (s.length()) audio.triggerSample(s);
     led.notifyOnset();
@@ -570,6 +454,10 @@ static void gameTick(const GuitarSnapshot& s, uint32_t now) {
                 overdrive_ *= 0.94f;
             }
             lastComboOnset_ = now;
+            /* pick attack FX: sparks from the head + small shock ring */
+            float power = s.peak > 0.1f ? s.peak : s.rms * 3.0f;
+            spawnBurst(120, 104, 6 + (int)(power * 8), power);
+            if (state_ == ST_RAGE || power > 0.6f) spawnShock(120, 104);
             led.notifyOnset();
         }
         if (combo_ > 0 && now - lastComboOnset_ > 2200) {
@@ -585,8 +473,140 @@ static void gameTick(const GuitarSnapshot& s, uint32_t now) {
 }
 
 /* ================================================================== */
+/* Dynamic faces for the built-in sprites                              */
+/* ================================================================== */
+struct FaceParams {
+    AvState st;
+    uint32_t t;
+    float rms;
+    float beatPhase;
+    float bangAmt;
+    bool blink;
+    float breath;
+};
+
+static void drawFaceKitty(int hx, int hy, const FaceParams& p) {
+    int ex0 = hx - 28, ex1 = hx + 28;
+    int ey = hy - 2;
+    if (p.st == ST_SLEEP) {
+        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
+        g.thickLine(ex1 - 8, ey, ex1 + 8, ey, 3, gfx::lv565(0x101010));
+    } else if (p.st == ST_SMILE && p.blink) {
+        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
+        g.fillEllipse(ex1, ey, 8, 11, gfx::lv565(0x101010));
+    } else if (p.st == ST_RAGE) {
+        g.fillEllipse(ex0, ey, 9, 12, gfx::lv565(0x101010));
+        g.fillEllipse(ex1, ey, 9, 12, gfx::lv565(0x101010));
+        g.arc(ex0, ey, 14, 0, 360, 3, gfx::lv565(0xFFFFFF));
+        g.arc(ex1, ey, 14, 0, 360, 3, gfx::lv565(0xFFFFFF));
+        g.thickLine(ex0 - 12, ey - 18, ex0 + 10, ey - 10, 5, gfx::lv565(0x101010));
+        g.thickLine(ex1 + 12, ey - 18, ex1 - 10, ey - 10, 5, gfx::lv565(0x101010));
+    } else if (p.st == ST_SOLO) {
+        g.fillEllipse(ex0, ey, 9, 12, gfx::lv565(0xFFFFFF));
+        g.fillEllipse(ex1, ey, 9, 12, gfx::lv565(0xFFFFFF));
+        drawLasers(ex0, ey, ex1, ey);
+    } else if (p.blink) {
+        g.thickLine(ex0 - 8, ey, ex0 + 8, ey, 3, gfx::lv565(0x101010));
+        g.thickLine(ex1 - 8, ey, ex1 + 8, ey, 3, gfx::lv565(0x101010));
+    } else {
+        g.fillEllipse(ex0, ey, 8, 11, gfx::lv565(0x101010));
+        g.fillEllipse(ex1, ey, 8, 11, gfx::lv565(0x101010));
+        g.fillCircle(ex0 - 2, ey - 3, 2, gfx::lv565(0xC8C8C8));
+        g.fillCircle(ex1 - 2, ey - 3, 2, gfx::lv565(0xC8C8C8));
+    }
+
+    g.fillEllipse(hx, hy + 12, 6, 4, gfx::lv565(0xB4B4B4));
+
+    int my = hy + 26;
+    if (p.st == ST_RAGE || (p.st == ST_SOLO && p.rms > 0.2f)) {
+        g.fillEllipse(hx, my, 16, 12, gfx::lv565(0x101010));
+        g.fillRect(hx - 12, my - 12, hx - 4, my - 8, gfx::lv565(0xE8E8E8));
+        g.fillRect(hx + 4, my - 12, hx + 12, my - 8, gfx::lv565(0xE8E8E8));
+    } else if (p.st == ST_SLEEP) {
+        g.fillEllipse(hx, my, 5, 5 + (int)(p.breath * 2), gfx::lv565(0x101010));
+    } else {
+        g.thickLine(hx - 14, my - 4, hx - 4, my + 2, 3, gfx::lv565(0x101010));
+        g.thickLine(hx + 14, my - 4, hx + 4, my + 2, 3, gfx::lv565(0x101010));
+        g.thickLine(hx - 4, my + 2, hx + 4, my + 2, 3, gfx::lv565(0x101010));
+    }
+}
+
+static void drawFaceSkull(int hx, int hy, const FaceParams& p, float open) {
+    int ex0 = hx - 26, ex1 = hx + 26;
+    int ey = hy - 4;
+    uint16_t glow;
+    switch (p.st) {
+        case ST_RAGE: glow = gfx::lv565(0xFFFFFF); break;
+        case ST_SOLO: glow = gfx::lv565(0xFFFFFF); break;
+        case ST_SLEEP: glow = gfx::lv565(0x303030); break;
+        case ST_IDLE: glow = gfx::lv565(0x484848); break;
+        default: glow = gfx::lv565(0x909090); break;
+    }
+    if (p.st == ST_SLEEP) {
+        g.fillRect(ex0 - 10, ey - 1, ex0 + 10, ey + 1, gfx::lv565(0x181818));
+        g.fillRect(ex1 - 10, ey - 1, ex1 + 10, ey + 1, gfx::lv565(0x181818));
+    } else {
+        int r = (p.st == ST_RAGE || p.st == ST_SOLO) ? 8 : 5;
+        g.fillEllipse(ex0, ey, r, r + 2, glow);
+        g.fillEllipse(ex1, ey, r, r + 2, glow);
+        if (p.st == ST_RAGE || p.st == ST_SOLO) {
+            g.arc(ex0, ey, 12, 0, 360, 2, gfx::lv565(0x808080));
+            g.arc(ex1, ey, 12, 0, 360, 2, gfx::lv565(0x808080));
+        }
+        if (p.st == ST_SOLO) drawLasers(ex0, ey, ex1, ey);
+    }
+
+    /* mouth cavity between the upper teeth and the dropped jaw */
+    int cavityTop = hy + 42;
+    int jawY = hy + 46 + (int)open;
+    g.fillRect(hx - 36, cavityTop, hx + 36, jawY + 6, gfx::lv565(0x060606));
+    if (p.st == ST_RAGE || open > 14) {
+        for (int y = cavityTop; y < jawY + 6; y++) {
+            float t = (float)(y - cavityTop) / (jawY + 6 - cavityTop);
+            g.fillRect(hx - 34, y, hx + 34, y,
+                       gfx::mix(gfx::lv565(0x181818), gfx::lv565(0x3C3C3C), 0.5f + 0.5f * sinf(t * 6)));
+        }
+    }
+    /* lower jaw drops with the volume */
+    avatar_builtin::blitKey(g, *avatar_builtin::skullJaw(), hx - 52, jawY);
+}
+
+/* ================================================================== */
 /* Frame                                                               */
 /* ================================================================== */
+static void renderBuiltin(const AvatarProfile& prof, const FaceParams& p, const GuitarSnapshot& s) {
+    int headY = (prof.builtinId == avatar_builtin::BUILTIN_KITTY) ? 110 : 104;
+    int bang = (int)(sinf(p.beatPhase * 2 * (float)M_PI) * 8 * p.bangAmt);
+    int sway = (int)(sinf(p.beatPhase * 2 * (float)M_PI) * 3 * p.bangAmt);
+    int hx = 120 + sway;
+    int hy = headY + bang;
+
+    const avatar_builtin::Layer* base = (prof.builtinId == avatar_builtin::BUILTIN_KITTY)
+                                        ? avatar_builtin::kittyBase()
+                                        : avatar_builtin::skullBase();
+    if (!base) return;   /* PSRAM sprite init failed */
+    if (prof.builtinId == avatar_builtin::BUILTIN_KITTY) {
+        avatar_builtin::blitKey(g, *base, hx - 88, hy - 78);
+        drawFaceKitty(hx, hy, p);
+    } else {
+        avatar_builtin::blitKey(g, *base, hx - 75, hy - 56);
+        /* jaw opens proportionally to the guitar volume */
+        float open = 3.0f + s.env * 20.0f + s.peak * 8.0f;
+        if (open > 30) open = 30;
+        drawFaceSkull(hx, hy, p, open);
+    }
+}
+
+static void applyStateFx(const FaceParams& p, const GuitarSnapshot& s) {
+    if (p.st == ST_SLEEP) {
+        drawZzz(p.t);
+    } else if (p.st == ST_STROBE) {
+        for (int i = 0; i < CV_W * CV_H; i++) buf_[i] ^= 0xFFFF;
+        drawGlitch();
+    }
+    (void)s;
+}
+
 static void tick_cb(lv_timer_t*) {
     uint32_t now = millis();
     GuitarSnapshot s = dsp.snapshot();
@@ -607,21 +627,18 @@ static void tick_cb(lv_timer_t*) {
     p.rms = s.rms;
     p.bangAmt = (state_ == ST_RAGE) ? 1.0f : 0.0f;
     float beat = s.bpm > 40 ? 60000.0f / s.bpm : 500;
-    float ph = (float)((now - s.lastOnsetMs) % (uint32_t)beat) / beat;
-    p.beatPhase = ph;
-    p.onsetFlash = (now - s.lastOnsetMs < 90) ? 1.0f : 0.0f;
-    (void)p.onsetFlash;
+    p.beatPhase = (float)((now - s.lastOnsetMs) % (uint32_t)beat) / beat;
     p.breath = 0.5f + 0.5f * sinf(now * 0.0011f);
     p.blink = ((now % 3800) < 150);
 
     g.clear(gfx::lv565(0x000000));
 
     AvatarProfile& prof = profiles_[curProfile_];
-    bool sdFrames = prof.hasJson && !prof.frames[state_].empty();
+    bool sdFrames = !prof.builtin && prof.hasJson && !prof.frames[state_].empty();
 
-    if (!sdFrames) {
-        renderProcedural(p);
-    } else {
+    if (prof.builtin) {
+        renderBuiltin(prof, p, s);
+    } else if (sdFrames) {
         uint8_t fps = prof.fps ? prof.fps : 24;
         if (now - lastFrameMs_ > 1000 / fps) {
             lastFrameMs_ = now;
@@ -629,7 +646,6 @@ static void tick_cb(lv_timer_t*) {
         }
         if (frameDoneSeq_ == frameReqSeq_ && frameReqSeq_ != consumedSeq_) {
             memcpy(buf_, frameBuf_, CV_W * CV_H * 2);
-            applyStateFx(p);
             consumedSeq_ = frameReqSeq_;
         }
         if (frameDoneSeq_ == frameReqSeq_) {
@@ -638,17 +654,25 @@ static void tick_cb(lv_timer_t*) {
             frameReqSeq_++;
             if (frameMutex_) xSemaphoreGive(frameMutex_);
         }
+    } else {
+        /* legacy procedural fallback */
+        int hy = 110;
+        g.ellipseGradient(120, hy, 70, 56, gfx::lv565(0xEDEDED), gfx::lv565(0x828282));
+        drawFaceKitty(120, hy, p);
     }
 
-    /* orbital comet rings around the head, speed scales with loudness */
+    /* orbital comet rings, speed scales with loudness */
     float ringSpeed = 0.6f + s.env * 4.0f;
     float a1 = now * 0.0035f * ringSpeed;
-    g.cometRing(120, 110, 100, 40, a1, 2, gfx::lv565(0xFFFFFF), 0.6f);
+    g.cometRing(120, 104, 100, 40, a1, 2, gfx::lv565(0xFFFFFF), 0.6f);
     if (s.env > 0.3f) {
-        g.cometRing(120, 110, 110, 46, -a1 * 0.7f, 2, gfx::lv565(0x9A9A9A), 0.4f);
+        g.cometRing(120, 104, 110, 46, -a1 * 0.7f, 2, gfx::lv565(0x9A9A9A), 0.4f);
     }
 
-    applyStateFx(p);
+    /* state FX + particles */
+    applyStateFx(p, s);
+    updateParticles(0.033f);
+    drawParticles();
 
     /* in-canvas HUD: bottom strip */
     g.fillRect(0, CV_H - 22, CV_W - 1, CV_H - 1, gfx::lv565(0x0A0A0A));
@@ -662,7 +686,6 @@ static void tick_cb(lv_timer_t*) {
         snprintf(cm, sizeof(cm), "COMBO x%d", comboMult(combo_));
         g.text(6, CV_H - 30, cm, gfx::lv565(0xFFFFFF), 1);
     }
-    /* overdrive bar at the bottom right */
     int obx = 130, oby = CV_H - 32, obw = 104, obh = 6;
     g.fillRect(obx, oby, obx + obw, oby + obh, gfx::lv565(0x1E1E1E));
     int of = (int)(obw * overdrive_);
@@ -698,7 +721,8 @@ void avatar_open() {
     stateSince_ = 0;
     lastPlayMs_ = millis();
     perfectHits_ = 0;
-    resetSparks();
+    memset(sparks_, 0, sizeof(sparks_));
+    memset(rings_, 0, sizeof(rings_));
     scanProfiles();
     loadProfile(curProfile_);
 
@@ -713,7 +737,6 @@ void avatar_open() {
     g.w = CV_W;
     g.h = CV_H;
 
-    /* header: back to hub + profile switcher */
     lv_obj_t* back = chrome::backBtn(scr_, hub_back_cb);
     (void)back;
     lv_obj_t* title = lv_label_create(scr_);
@@ -732,7 +755,6 @@ void avatar_open() {
     tick_ = lv_timer_create(tick_cb, 33, NULL);
 
     ui::setClickHandler([]() {
-        /* knob click: switch avatar profile */
         int n = (int)profiles_.size();
         if (n <= 0) return;
         loadProfile((curProfile_ + 1) % n);

@@ -34,6 +34,10 @@ struct Gfx {
     void thickLine(int x0, int y0, int x1, int y1, int width, uint16_t c);
     void vGradient(int x0, int y0, int x1, int y1, uint16_t top, uint16_t bottom);
     void hLineFade(int x0, int x1, int y, uint16_t center, uint16_t edge);
+    /* polished-metal panel for canvas HUDs: vertical chrome gradient,
+       1 px #E0E0E0 bevel on top/left, 1 px black shade on bottom/right */
+    void bevelPanel(int x0, int y0, int x1, int y1, int r,
+                    uint16_t top = 0, uint16_t bottom = 0);
     /* orbit / comet ring: brightness fades with angle distance behind head */
     void cometRing(int cx, int cy, int rx, int ry, float headAngle, int thick,
                    uint16_t bright, float trailRev = 0.8f);

@@ -7,6 +7,8 @@
 #include "audio_engine.h"
 #include "battery_monitor.h"
 #include "wireless_manager.h"
+#include "controls.h"
+#include "tap_tempo.h"
 #include <esp_heap_caps.h>
 #include <math.h>
 
@@ -52,6 +54,7 @@ static lv_obj_t* telemetryCanvas_ = nullptr;
 static uint16_t* scopeBuf_ = nullptr;
 static lv_img_dsc_t scopeDsc_;
 static lv_obj_t* battLbl_ = nullptr;
+static lv_obj_t* battCanvas_ = nullptr;
 static lv_obj_t* noteLbl_ = nullptr;
 static lv_obj_t* upLbl_ = nullptr;
 static uint32_t lastBattPaintMs_ = 0;
@@ -59,11 +62,53 @@ static uint32_t lastBattPaintMs_ = 0;
 static const int SCOPE_W = 216;
 static const int SCOPE_H = 34;
 
+/* silver decay trail: N previous waveform snapshots behind the live one */
+static const int SCOPE_TRAIL = 6;
+static float trailW_[SCOPE_TRAIL][WAVE_POINTS];
+static bool trailInit_ = false;
+
+/* animated 18650 battery icon state */
+static const int BATW = 46;
+static const int BATH = 14;
+static float battShown_ = 100;      /* eased fill level, 0..100 */
+static uint16_t* battBuf_ = nullptr;
+static lv_img_dsc_t battDsc_;
+
+/* quick killswitch / BPM tap widget */
+static lv_obj_t* btnMute_ = nullptr;
+static lv_obj_t* btnTap_ = nullptr;
+static lv_obj_t* bpmLbl_ = nullptr;
+static TapTempo tap_;
+
 /* ================================================================== */
-/* Scope painting: live input waveform, chrome on black                */
+/* Scope painting: live waveform with a silver decay trail             */
 /* ================================================================== */
+static void scopeLine(gfx::Gfx& g, const float* w, uint16_t col) {
+    int prevY = SCOPE_H / 2;
+    for (int x = 0; x < SCOPE_W; x++) {
+        int idx = (int)((float)x * WAVE_POINTS / SCOPE_W);
+        float v = w[idx];
+        int y = SCOPE_H / 2 - (int)(v * (SCOPE_H / 2 - 2) * 1.6f);
+        if (y < 1) y = 1;
+        if (y > SCOPE_H - 2) y = SCOPE_H - 2;
+        g.fillRect(x, y, x, prevY >= y ? y : prevY, col);
+        if (y > prevY) g.fillRect(x, prevY, x, y, col);
+        prevY = y;
+    }
+}
+
 static void drawScope(const GuitarSnapshot& s) {
     if (!scopeBuf_) return;
+    /* push the current wave into the history ring */
+    if (!trailInit_) {
+        for (int k = 0; k < SCOPE_TRAIL; k++)
+            for (int i = 0; i < WAVE_POINTS; i++) trailW_[k][i] = s.wave[i];
+        trailInit_ = true;
+    }
+    for (int k = 0; k < SCOPE_TRAIL - 1; k++)
+        memcpy(trailW_[k], trailW_[k + 1], sizeof(float) * WAVE_POINTS);
+    memcpy(trailW_[SCOPE_TRAIL - 1], s.wave, sizeof(float) * WAVE_POINTS);
+
     gfx::Gfx g;
     g.buf = scopeBuf_;
     g.w = SCOPE_W;
@@ -72,19 +117,56 @@ static void drawScope(const GuitarSnapshot& s) {
     /* grid */
     g.fillRect(0, SCOPE_H / 2, SCOPE_W - 1, SCOPE_H / 2, gfx::lv565(0x242424));
     for (int x = 0; x < SCOPE_W; x += 24) g.fillRect(x, 0, x, SCOPE_H - 1, gfx::lv565(0x161616));
-    /* waveform */
-    int prevY = SCOPE_H / 2;
-    for (int x = 0; x < SCOPE_W; x++) {
-        int idx = (int)((float)x * WAVE_POINTS / SCOPE_W);
-        float v = s.wave[idx];
-        int y = SCOPE_H / 2 - (int)(v * (SCOPE_H / 2 - 2) * 1.6f);
-        if (y < 1) y = 1;
-        if (y > SCOPE_H - 2) y = SCOPE_H - 2;
-        g.fillRect(x, y, x, prevY >= y ? y : prevY, gfx::lv565(0xFFFFFF));
-        if (y > prevY) g.fillRect(x, prevY, x, y, gfx::lv565(0xFFFFFF));
-        prevY = y;
+    /* decay trail: oldest snapshot is the dimmest */
+    for (int k = 0; k < SCOPE_TRAIL - 1; k++) {
+        float f = (float)(k + 1) / SCOPE_TRAIL;
+        uint16_t col = gfx::mix(gfx::lv565(0x2E2E2E), gfx::lv565(0x9A9A9A), f);
+        scopeLine(g, trailW_[k], col);
     }
+    /* live trace on top, full white */
+    scopeLine(g, trailW_[SCOPE_TRAIL - 1], gfx::lv565(0xFFFFFF));
     lv_obj_invalidate(telemetryCanvas_);
+}
+
+/* ================================================================== */
+/* Animated 18650 battery icon: eased fill, low-battery pulse          */
+/* ================================================================== */
+static void drawBattery() {
+    if (!battBuf_) return;
+    int pct = battery.percent();
+    /* ease the shown level toward the real one */
+    battShown_ += ((float)pct - battShown_) * 0.18f;
+    if (fabsf(battShown_ - pct) < 0.3f) battShown_ = pct;
+
+    gfx::Gfx g;
+    g.buf = battBuf_;
+    g.w = BATW;
+    g.h = BATH;
+    g.clear(gfx::lv565(0x000000));
+
+    bool lowBlink = battery.low() && ((millis() / 400) & 1);
+    /* body */
+    g.roundedBorder(0, 0, BATW - 5, BATH - 1, 3, 1,
+                    lowBlink ? gfx::lv565(0xFFFFFF) : gfx::lv565(0xC0C0C0));
+    g.fillRounded(2, 2, BATW - 7, BATH - 3, 2, gfx::lv565(0x141414));
+    /* fill with a chrome gradient, width follows the eased level */
+    int fill = (int)((BATW - 11) * battShown_ / 100.0f);
+    if (fill > 0 && !lowBlink) {
+        for (int x = 0; x < fill; x++) {
+            float t = (float)x / (BATW - 11);
+            uint16_t c = gfx::mix(gfx::lv565(0x8A8A8A), gfx::lv565(0xFFFFFF), t);
+            g.fillRect(3 + x, 3, 3 + x, BATH - 5, c);
+        }
+    }
+    /* cap */
+    g.fillRounded(BATW - 4, 4, BATW - 2, BATH - 6, 1, gfx::lv565(0xC0C0C0));
+    /* charging shimmer: tiny glint sweeps the fill while full rate of
+       change is high (level still catching up) */
+    if (fill > 2 && fabsf(battShown_ - pct) > 0.5f) {
+        int gx = 3 + (int)((millis() / 3) % (uint32_t)fill);
+        g.fillRect(gx, 3, gx, BATH - 5, gfx::lv565(0xFFFFFF));
+    }
+    lv_obj_invalidate(battCanvas_);
 }
 
 /* ================================================================== */
@@ -122,11 +204,26 @@ static void buildTelemetry(lv_obj_t* page) {
         lv_obj_align(telemetryCanvas_, LV_ALIGN_TOP_MID, 0, 18);
     }
 
+    battBuf_ = (uint16_t*)heap_caps_malloc(BATW * BATH * 2, MALLOC_CAP_SPIRAM);
+    if (!battBuf_) battBuf_ = (uint16_t*)malloc(BATW * BATH * 2);
+    if (battBuf_) {
+        battDsc_.header.always_zero = 0;
+        battDsc_.header.reserved = 0;
+        battDsc_.header.w = BATW;
+        battDsc_.header.h = BATH;
+        battDsc_.header.cf = LV_IMG_CF_TRUE_COLOR;
+        battDsc_.data_size = BATW * BATH * 2;
+        battDsc_.data = (const uint8_t*)battBuf_;
+        battCanvas_ = lv_canvas_create(tel);
+        lv_canvas_set_buffer(battCanvas_, battBuf_, BATW, BATH, LV_IMG_CF_TRUE_COLOR);
+        lv_obj_align(battCanvas_, LV_ALIGN_BOTTOM_LEFT, 10, -4);
+    }
+
     battLbl_ = lv_label_create(tel);
     lv_obj_set_style_text_font(battLbl_, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(battLbl_, WHITE(), 0);
-    lv_label_set_text(battLbl_, "0.00 V 0%");
-    lv_obj_align(battLbl_, LV_ALIGN_BOTTOM_LEFT, 10, -4);
+    lv_label_set_text(battLbl_, "0.00 V");
+    lv_obj_align(battLbl_, LV_ALIGN_BOTTOM_LEFT, 62, -3);
 
     noteLbl_ = lv_label_create(tel);
     lv_obj_set_style_text_font(noteLbl_, &lv_font_montserrat_10, 0);
@@ -177,7 +274,7 @@ static void buildAppGrid(lv_obj_t* page) {
 /* Page 2: system info                                                 */
 /* ================================================================== */
 static void buildSystemPage(lv_obj_t* page) {
-    lv_obj_t* sys = card(page, 216, 214);
+    lv_obj_t* sys = card(page, 216, 118);
     lv_obj_align(sys, LV_ALIGN_TOP_MID, 0, 6);
 
     lv_obj_t* t = lv_label_create(sys);
@@ -185,25 +282,85 @@ static void buildSystemPage(lv_obj_t* page) {
     lv_obj_set_style_text_font(t, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(t, SILVER_DIM(), 0);
     lv_obj_set_style_text_letter_space(t, 2, 0);
-    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 10, 8);
+    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 10, 6);
 
     sysInfoLbl_ = lv_label_create(sys);
     lv_obj_set_style_text_font(sysInfoLbl_, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(sysInfoLbl_, SILVER(), 0);
     lv_label_set_text(sysInfoLbl_, "...");
-    lv_obj_align(sysInfoLbl_, LV_ALIGN_TOP_LEFT, 10, 26);
+    lv_obj_align(sysInfoLbl_, LV_ALIGN_TOP_LEFT, 10, 24);
 
     lv_obj_t* hint = lv_label_create(sys);
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(hint, MID(), 0);
-    lv_label_set_text(hint,
-                      "Swipe down from the top edge\n"
-                      "for the Control Center.\n"
-                      "Tap the pill or hold the knob\n"
-                      "to get back home.");
-    lv_obj_set_width(hint, 196);
-    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 10, -8);
+    lv_label_set_text(hint, "drag top edge: shade - pill: home");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 10, -5);
+}
+
+/* Quick Killswitch / BPM Tap widget on the second desktop page */
+static void quickMute_cb(lv_event_t*) {
+    controls.setLatch(!controls.killLatched());
+    ui::toast(controls.killLatched() ? "SIGNAL MUTED" : "SIGNAL PASS", 1000);
+}
+
+static void quickTap_cb(lv_event_t*) {
+    SysConfig c = storage.getConfig();
+    int bpm = tap_.tap(millis(), 40, 240);
+    if (bpm <= 0) {
+        ui::toast("KEEP TAPPING...", 900);
+        return;
+    }
+    c.strobeBpm = (uint16_t)bpm;
+    storage.updateConfig(c);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "TAP TEMPO %d BPM", bpm);
+    ui::toast(buf, 1200);
+}
+
+static void buildQuickPanel(lv_obj_t* page) {
+    lv_obj_t* cardQ = card(page, 216, 118);
+    lv_obj_align(cardQ, LV_ALIGN_TOP_MID, 0, 130);
+
+    lv_obj_t* t = lv_label_create(cardQ);
+    lv_label_set_text(t, "QUICK KILLSWITCH / BPM");
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(t, SILVER_DIM(), 0);
+    lv_obj_set_style_text_letter_space(t, 2, 0);
+    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 10, 6);
+
+    btnMute_ = lv_btn_create(cardQ);
+    lv_obj_remove_style_all(btnMute_);
+    lv_obj_set_size(btnMute_, 94, 40);
+    lv_obj_align(btnMute_, LV_ALIGN_TOP_LEFT, 10, 26);
+    lv_obj_set_style_radius(btnMute_, 20, 0);
+    lv_obj_set_style_bg_color(btnMute_, CARD(), 0);
+    lv_obj_set_style_bg_opa(btnMute_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(btnMute_, 1, 0);
+    lv_obj_set_style_border_color(btnMute_, SILVER(), 0);
+    lv_obj_t* ml = lv_label_create(btnMute_);
+    lv_label_set_text(ml, "MUTE");
+    lv_obj_set_style_text_color(ml, WHITE(), 0);
+    lv_obj_center(ml);
+    lv_obj_add_event_cb(btnMute_, quickMute_cb, LV_EVENT_CLICKED, nullptr);
+
+    bpmLbl_ = lv_label_create(cardQ);
+    lv_obj_set_style_text_font(bpmLbl_, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(bpmLbl_, WHITE(), 0);
+    lv_label_set_text_fmt(bpmLbl_, "%d BPM", (int)storage.getConfig().strobeBpm);
+    lv_obj_align(bpmLbl_, LV_ALIGN_TOP_RIGHT, -10, 24);
+
+    btnTap_ = lv_btn_create(cardQ);
+    lv_obj_remove_style_all(btnTap_);
+    lv_obj_set_size(btnTap_, 94, 40);
+    lv_obj_align(btnTap_, LV_ALIGN_TOP_RIGHT, -10, 66);
+    lv_obj_set_style_radius(btnTap_, 20, 0);
+    lv_obj_set_style_bg_color(btnTap_, WHITE(), 0);
+    lv_obj_set_style_bg_opa(btnTap_, LV_OPA_COVER, 0);
+    lv_obj_t* tl = lv_label_create(btnTap_);
+    lv_label_set_text(tl, "TAP");
+    lv_obj_set_style_text_color(tl, lv_color_hex(0x0A0A0A), 0);
+    lv_obj_center(tl);
+    lv_obj_add_event_cb(btnTap_, quickTap_cb, LV_EVENT_CLICKED, nullptr);
 }
 
 static void pager_scroll_cb(lv_event_t* e) {
@@ -243,13 +400,18 @@ void build() {
     lv_obj_t* page1 = lv_obj_create(pager_);
     lv_obj_remove_style_all(page1);
     lv_obj_set_size(page1, TFT_HOR_RES, 270);
+    lv_obj_set_pos(page1, 0, 0);
+    lv_obj_clear_flag(page1, LV_OBJ_FLAG_SCROLLABLE);
     buildTelemetry(page1);
     buildAppGrid(page1);
 
     lv_obj_t* page2 = lv_obj_create(pager_);
     lv_obj_remove_style_all(page2);
     lv_obj_set_size(page2, TFT_HOR_RES, 270);
+    lv_obj_set_pos(page2, TFT_HOR_RES, 0);   /* page 2 sits right of page 1 */
+    lv_obj_clear_flag(page2, LV_OBJ_FLAG_SCROLLABLE);
     buildSystemPage(page2);
+    buildQuickPanel(page2);
 
     for (int i = 0; i < 2; i++) {
         dots_[i] = lv_obj_create(desktopScr_);
@@ -297,10 +459,24 @@ void refreshLive() {
         lv_label_set_text(noteLbl_, "SILENT");
     }
 
+    drawBattery();
+
+    /* quick killswitch / BPM widget mirrors live state */
+    if (btnMute_ && lv_obj_is_valid(btnMute_)) {
+        bool muted = controls.killLatched();
+        lv_obj_set_style_bg_color(btnMute_, muted ? WHITE() : CARD(), 0);
+        lv_obj_set_style_text_color((lv_obj_t*)lv_obj_get_child(btnMute_, 0),
+                                    muted ? lv_color_hex(0x0A0A0A) : WHITE(), 0);
+        lv_label_set_text((lv_obj_t*)lv_obj_get_child(btnMute_, 0), muted ? "MUTED" : "MUTE");
+    }
+    if (bpmLbl_ && lv_obj_is_valid(bpmLbl_)) {
+        lv_label_set_text_fmt(bpmLbl_, "%d BPM", (int)storage.getConfig().strobeBpm);
+    }
+
     uint32_t now = millis();
     if (now - lastBattPaintMs_ >= 1000) {
         lastBattPaintMs_ = now;
-        lv_label_set_text_fmt(battLbl_, "%.2f V %d%%", battery.volts(), battery.percent());
+        lv_label_set_text_fmt(battLbl_, "%.2f V", battery.volts());
         uint32_t up = now / 1000;
         lv_label_set_text_fmt(upLbl_, "UP %02lu:%02lu",
                               (unsigned long)((up / 3600) % 100), (unsigned long)((up / 60) % 60));

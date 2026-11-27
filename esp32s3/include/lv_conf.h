@@ -28,6 +28,10 @@
 #define LV_USE_FLEX 1
 #define LV_USE_GRID 1
 
+/* printf: float support for labels like "4.08 V" */
+#define LV_SPRINTF_CUSTOM 0
+#define LV_SPRINTF_USE_FLOAT 1
+
 /* Fonts */
 #define LV_FONT_MONTSERRAT_10 1
 #define LV_FONT_MONTSERRAT_12 1

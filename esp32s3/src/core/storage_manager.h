@@ -59,6 +59,13 @@ public:
     void info(uint64_t* total, uint64_t* used, bool* sd);
     bool remount();                              /* re-detect SD at runtime */
 
+    /* Hot-swap: detects a card yanked by vibration and falls back to
+       LittleFS without crashing; retries insertion every 10 s. Call
+       from a safe task (main loop). */
+    void healthCheck();
+    /* notification fired on any SD presence change (true = SD mounted) */
+    void setOnSdChange(void (*fn)(bool present)) { sdChangeCb_ = fn; }
+
     String randomSample();                       /* random file from /samples */
 
 private:
@@ -69,6 +76,13 @@ private:
     SemaphoreHandle_t sdMutex_ = nullptr;
     SemaphoreHandle_t cfgMutex_ = nullptr;
     SysConfig cfg_;
+
+    void doSdLost();
+    void trySdRecovery();
+    void (*sdChangeCb_)(bool present) = nullptr;
+    uint32_t lastHealthMs_ = 0;
+    uint32_t lastRecoveryMs_ = 0;
+    uint8_t probeFails_ = 0;
 
     bool ensureTree();
     bool deployWWW();

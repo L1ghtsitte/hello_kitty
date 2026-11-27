@@ -21,6 +21,7 @@ static lv_obj_t* slider_ = nullptr;
 static lv_obj_t* btnPlay_ = nullptr;
 static lv_obj_t* bandObjs_[8] = {};
 static lv_obj_t* pads_[6] = {};
+static bool synthPads_ = false;   /* no /samples files: built-in synth voices */
 static lv_timer_t* tick_ = nullptr;
 
 static String curDir_;
@@ -128,6 +129,12 @@ static void slider_cb(lv_event_t* e) {
 
 static void pad_cb(lv_event_t* e) {
     int idx = (int)(uintptr_t)lv_event_get_user_data(e);
+    if (synthPads_) {
+        /* built-in studio starter kit: works right after flashing */
+        static const uint8_t MAP[6] = {0, 1, 2, 4, 5, 6};   /* kick..zap */
+        if (idx < 6) audio.playSynthPad(MAP[idx]);
+        return;
+    }
     if (idx < (int)padFiles_.size()) {
         audio.triggerSample(padFiles_[idx]);
     }
@@ -141,9 +148,14 @@ static void padsRefresh() {
         if (!e.isDir && isMedia(e.name))
             padFiles_.push_back(storage.path(DIR_SAMPLES) + "/" + e.name);
     }
+    synthPads_ = padFiles_.empty();
     for (int i = 0; i < 6; i++) {
         if (!pads_[i] || !lv_obj_is_valid(pads_[i])) continue;
         lv_obj_t* l = (lv_obj_t*)lv_obj_get_child(pads_[i], 0);
+        if (synthPads_) {
+            lv_label_set_text(l, audio.synthPadName((uint8_t)i));
+            continue;
+        }
         if (i < (int)padFiles_.size()) {
             String n = padFiles_[i];
             n = n.substring(n.lastIndexOf('/') + 1);

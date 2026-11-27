@@ -143,6 +143,32 @@ void Gfx::hLineFade(int x0, int x1, int y, uint16_t center, uint16_t edge) {
     }
 }
 
+void Gfx::bevelPanel(int x0, int y0, int x1, int y1, int r, uint16_t top, uint16_t bottom) {
+    if (x1 <= x0 || y1 <= y0) return;
+    if (top == 0) top = lv565(0x2A2A2A);
+    if (bottom == 0) bottom = lv565(0x1A1A1A);
+    vGradient(x0, y0, x1, y1, top, bottom);
+    int r2 = r < 2 ? 2 : r;
+    /* light bevel: top + left */
+    uint16_t lite = mix(lv565(0xE0E0E0), top, 0.45f);
+    fillRect(x0 + r2, y0, x1 - r2, y0, lite);
+    fillRect(x0, y0 + r2, x0, y1 - r2, mix(lv565(0xE0E0E0), top, 0.62f));
+    /* dark bevel: bottom + right */
+    uint16_t dark = mix(lv565(0x000000), bottom, 0.5f);
+    fillRect(x0 + r2, y1, x1 - r2, y1, dark);
+    fillRect(x1, y0 + r2, x1, y1 - r2, dark);
+    /* chrome cap glint one row below the top bevel */
+    int capY = y0 + 1;
+    int ww = x1 - x0 - 2 * r2;
+    if (ww > 0) {
+        for (int x = x0 + r2; x <= x1 - r2; x++) {
+            float t = (float)(x - x0 - r2) / ww;
+            uint16_t o = get(x, capY);
+            px(x, capY, mix(o, mix(lv565(0xC0C0C0), lv565(0x2A2A2A), t), 0.55f));
+        }
+    }
+}
+
 void Gfx::cometRing(int cx, int cy, int rx, int ry, float headAngle, int thick,
                     uint16_t bright, float trailRev) {
     if (!buf || rx <= 0 || ry <= 0) return;

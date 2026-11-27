@@ -1,9 +1,11 @@
 /**
- * Arcade mode 3: Rhythm & Strobe Challenge.
- * Rhythm markers stream down toward the hit line at a chosen BPM (click
- * from the procedural metronome, or a drum loop from /drums looping off
- * SD). Strike the strings exactly on the beat: PERFECT / GOOD / MISS
- * judgments with a x2..x16 multiplier.
+ * Arcade mode 3: Rhythm & Killswitch Trainer.
+ * The note track runs on the AUDIO clock, not millis(): synthesized
+ * kick/snare/hat drums (Core-1 mixer) act as the master beat clock, a
+ * metronome click or a real drum loop from /drums through the PCM5102A
+ * can be selected instead. Pick attacks (or the footswitch) are judged
+ * against the beat: PERFECT fires a white flash + WS2812B impulse,
+ * GOOD a silver flash, MISS shakes the screen.
  */
 #include "arcade_common.h"
 #include "ui_desktop.h"
@@ -28,7 +30,7 @@ void rhythm_restart();
 static const int HUD_H = 22;
 static const int HIT_Y = 232;
 static const int SPAWN_Y = HUD_H + 6;
-static const int TRAVEL_MS = 1400;     /* spawn -> hit line */
+static const int TRAVEL_MS = 1400;
 
 static lv_obj_t* scr_ = nullptr;
 static lv_obj_t* canvas_ = nullptr;
@@ -40,18 +42,18 @@ static lv_img_dsc_t dsc_;
 enum Phase : uint8_t { PH_SETUP = 0, PH_RUN, PH_RESULT };
 static Phase phase_ = PH_SETUP;
 
+enum BeatSrc : uint8_t { SRC_SYNTH = 0, SRC_CLICK, SRC_FILE };
 static lv_obj_t* spinBpm_ = nullptr;
 static lv_obj_t* ddSrc_ = nullptr;
 static lv_obj_t* btnStart_ = nullptr;
 
 static float bpm_ = 120;
-static bool useDrums_ = false;
+static BeatSrc src_ = SRC_SYNTH;
 static std::vector<String> drumFiles_;
 
 /* play state */
 static uint32_t beatClockT0_ = 0;
 static float beatMs_ = 500;
-static int beatCount_ = 0;
 static int beatsTotal_ = 64;
 static long score_ = 0;
 static int combo_ = 0;
@@ -61,11 +63,16 @@ static float mult_ = 1.0f;
 static uint32_t lastJudgeMs_ = 0;
 static int lastJudge_ = -1;              /* 0 miss, 1 good, 2 perfect */
 static uint32_t flashUntil_ = 0;
+static uint32_t flashT0_ = 0;
+static uint32_t shakeUntil_ = 0;
 
-/* markers: one per beat, position derived from beat clock */
+/* audio-clock accumulation for looping drum files */
+static uint32_t filePosLast_ = 0;
+static uint64_t filePosAbs_ = 0;
+
 static const int MAX_MARKERS = 8;
-static int markerBeat_[MAX_MARKERS];     /* beat index or -1 */
-static int markerHead_ = 0;              /* next beat to spawn */
+static int markerBeat_[MAX_MARKERS];
+static int markerHead_ = 0;
 
 static void judgeLabel(char* out, size_t n) {
     switch (lastJudge_) {
@@ -85,12 +92,16 @@ static float multFor(int combo) {
     return 1;
 }
 
-/* ---------------- setup screen (LVGL) ---------------- */
+/* ================================================================== */
+/* Setup screen (LVGL)                                                 */
+/* ================================================================== */
 static void startPlay();
 
 static void start_cb(lv_event_t*) {
     bpm_ = (float)lv_spinbox_get_value(spinBpm_);
-    useDrums_ = lv_dropdown_get_selected(ddSrc_) == 1 && !drumFiles_.empty();
+    int sel = lv_dropdown_get_selected(ddSrc_);
+    src_ = drumFiles_.empty() ? (sel == 0 ? SRC_SYNTH : SRC_CLICK)
+                              : (sel == 0 ? SRC_SYNTH : (sel == 1 ? SRC_CLICK : SRC_FILE));
     startPlay();
 }
 
@@ -122,9 +133,10 @@ static void buildSetup() {
     lv_obj_set_style_text_letter_space(ls, 2, 0);
     lv_obj_align(ls, LV_ALIGN_TOP_LEFT, 12, 126);
 
+    String opts = "Synth drums (kick+snare)\nMetronome click";
+    if (!drumFiles_.empty())
+        opts += String("\nDrums: ") + drumFiles_[0].substring(drumFiles_[0].lastIndexOf('/') + 1);
     ddSrc_ = lv_dropdown_create(scr_);
-    String opts = "Metronome click";
-    if (!drumFiles_.empty()) opts += String("\nDrums: ") + drumFiles_[0].substring(drumFiles_[0].lastIndexOf('/') + 1);
     lv_dropdown_set_options(ddSrc_, opts.c_str());
     lv_obj_set_width(ddSrc_, 190);
     lv_obj_align(ddSrc_, LV_ALIGN_TOP_LEFT, 12, 144);
@@ -148,51 +160,50 @@ static void buildSetup() {
     lv_obj_t* hint = lv_label_create(scr_);
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(hint, chrome::MID(), 0);
-    lv_label_set_text(hint, "Strike the strings exactly on the pulse.\n"
-                            "Attacks near the line give PERFECT.");
+    lv_label_set_text(hint, "Strike on the pulse: PERFECT flashes\n"
+                            "white, MISS shakes the screen.");
     lv_obj_set_width(hint, 216);
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 250);
 }
 
-/* ---------------- play ---------------- */
-static void spawnMarker(int beatIdx) {
-    for (int i = 0; i < MAX_MARKERS; i++) {
-        if (markerBeat_[i] == -1) {
-            markerBeat_[i] = beatIdx;
-            return;
-        }
+/* ================================================================== */
+/* Audio clock                                                         */
+/* ================================================================== */
+static uint64_t audioPosMs() {
+    switch (src_) {
+        case SRC_SYNTH: return audio.drumsPosMs();
+        case SRC_CLICK: return millis() - beatClockT0_;
+        case SRC_FILE:  return filePosAbs_;
     }
+    return millis() - beatClockT0_;
 }
 
-/* beat b (1-based) lands on the hit line at this time */
-static inline uint32_t hitTimeMs(int b) {
-    return beatClockT0_ + (uint32_t)(b * beatMs_);
-}
+/* beat b (1-based) lands on the hit line at this audio time */
+static inline float beatTimeMs(int b) { return b * beatMs_; }
 
-static float markerY(int beatIdx, uint32_t now) {
-    uint32_t spawnT = hitTimeMs(beatIdx) - TRAVEL_MS;
-    float t = (float)(now - spawnT) / TRAVEL_MS;
-    return SPAWN_Y + t * (HIT_Y - SPAWN_Y);
+static float markerY(int beatIdx) {
+    float timeToHit = beatTimeMs(beatIdx) - (float)audioPosMs();
+    float t = timeToHit / TRAVEL_MS;
+    return HIT_Y - t * (HIT_Y - SPAWN_Y);
 }
 
 static void judgeHit(uint32_t now) {
-    /* find the marker closest to the hit line */
     int bestI = -1;
     float bestDist = 1e9;
     for (int i = 0; i < MAX_MARKERS; i++) {
         if (markerBeat_[i] < 0) continue;
-        float y = markerY(markerBeat_[i], now);
-        float d = fabsf(y - HIT_Y);
+        float d = fabsf(markerY(markerBeat_[i]) - HIT_Y);
         if (d < bestDist) { bestDist = d; bestI = i; }
     }
-    float windowPx = (HIT_Y - SPAWN_Y) * 140.0f / TRAVEL_MS;   /* ~140 ms */
+    float windowPx = (HIT_Y - SPAWN_Y) * 140.0f / TRAVEL_MS;
     if (bestI < 0 || bestDist > windowPx * 2.2f) {
         lastJudge_ = 0;
         misses_++;
         combo_ = 0;
         mult_ = 1;
         lastJudgeMs_ = now;
+        shakeUntil_ = now + 220;
         return;
     }
     if (bestDist <= windowPx * 0.5f) {
@@ -200,6 +211,7 @@ static void judgeHit(uint32_t now) {
         perfect_++;
         combo_++;
         score_ += (long)(100 * mult_);
+        led.notifyOnset();                     /* WS2812B impulse */
     } else if (bestDist <= windowPx) {
         lastJudge_ = 1;
         good_++;
@@ -211,19 +223,19 @@ static void judgeHit(uint32_t now) {
         combo_ = 0;
         mult_ = 1;
         lastJudgeMs_ = now;
+        shakeUntil_ = now + 220;
         return;
     }
     maxCombo_ = combo_ > maxCombo_ ? combo_ : maxCombo_;
     mult_ = multFor(combo_);
     lastJudgeMs_ = now;
-    flashUntil_ = now + 220;
+    flashT0_ = now;
+    flashUntil_ = now + 260;
     markerBeat_[bestI] = -1;
-    led.notifyOnset();
 }
 
 static void startPlay() {
     phase_ = PH_RUN;
-    /* clear setup widgets */
     lv_obj_clean(scr_);
     canvas_ = arcade::makeCanvas(scr_, &buf_, &dsc_);
     g.buf = buf_;
@@ -236,19 +248,26 @@ static void startPlay() {
     perfect_ = good_ = misses_ = 0;
     mult_ = 1;
     lastJudge_ = -1;
-    beatCount_ = 0;
     markerHead_ = 0;
+    flashUntil_ = shakeUntil_ = 0;
     for (int i = 0; i < MAX_MARKERS; i++) markerBeat_[i] = -1;
 
     beatMs_ = 60000.0f / bpm_;
     beatClockT0_ = millis();
-    audio.metroStart(bpm_, 4);
-    if (useDrums_ && !drumFiles_.empty()) audio.playFile(drumFiles_[0], false);
+    filePosLast_ = 0;
+    filePosAbs_ = 0;
+
+    audio.metroStop();
+    audio.stopMusic();
+    if (src_ == SRC_SYNTH) audio.drumsStart(bpm_, 0);
+    else if (src_ == SRC_CLICK) audio.metroStart(bpm_, 4);
+    else audio.playFile(drumFiles_[0], false);
 
     ui::toast("PLAY THE PULSE!", 1200);
 }
 
 static void endPlay() {
+    audio.drumsStop();
     audio.metroStop();
     audio.stopMusic();
     saveBest("rhythm_best", (int)score_);
@@ -291,9 +310,7 @@ static void buildResultUI() {
     lv_label_set_text(al, "AGAIN");
     lv_obj_set_style_text_color(al, lv_color_hex(0x0A0A0A), 0);
     lv_obj_center(al);
-    lv_obj_add_event_cb(again, [](lv_event_t*) {
-        rhythm_restart();
-    }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(again, [](lv_event_t*) { rhythm_restart(); }, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t* hub = chrome::backBtn(scr_, [](lv_event_t*) {
         rhythm_close();
@@ -312,6 +329,7 @@ void rhythm_restart() {
     arcade::freeCanvas(&buf_);
     canvas_ = nullptr;
     g.buf = nullptr;
+    audio.drumsStop();
     audio.metroStop();
     audio.stopMusic();
     scr_ = ui::newScreenWithBar();
@@ -319,7 +337,9 @@ void rhythm_restart() {
     ui::loadScreen(scr_);
 }
 
-/* ---------------- play frame ---------------- */
+/* ================================================================== */
+/* Play frame                                                          */
+/* ================================================================== */
 static void drawPlay(uint32_t now) {
     g.clear(gfx::lv565(0x000000));
 
@@ -327,32 +347,42 @@ static void drawPlay(uint32_t now) {
     g.fillRect(30, HUD_H, 32, HIT_Y, gfx::lv565(0x1A1A1A));
     g.fillRect(208, HUD_H, 210, HIT_Y, gfx::lv565(0x1A1A1A));
 
-    /* beat flash on the hit line */
-    uint32_t beatPhase = (now - beatClockT0_) % (uint32_t)beatMs_;
-    bool onBeat = beatPhase < (uint32_t)(beatMs_ * 0.12f);
+    /* beat flash on the hit line follows the audio clock phase */
+    float phase = audio.drumsRunning() ? audio.drumBeatPhase() : 0;
+    bool onBeat = phase < 0.12f && (src_ == SRC_SYNTH || src_ == SRC_FILE);
     g.fillRect(30, HIT_Y, 210, HIT_Y + 2, gfx::lv565(0xE0E0E0));
-    if (onBeat) {
-        g.fillRect(30, HIT_Y - 1, 210, HIT_Y + 3, gfx::lv565(0xFFFFFF));
-    }
+    if (onBeat) g.fillRect(30, HIT_Y - 1, 210, HIT_Y + 3, gfx::lv565(0xFFFFFF));
+
+    /* judgment flashes: PERFECT white, GOOD silver */
     if (now < flashUntil_) {
-        g.arc(120, HIT_Y, 16 + (flashUntil_ - now) / 6, 0, 360, 2, gfx::lv565(0xFFFFFF));
+        float t = (float)(now - flashT0_) / (flashUntil_ - flashT0_);
+        uint16_t c = lastJudge_ == 2 ? gfx::lv565(0xFFFFFF) : gfx::lv565(0xC0C0C0);
+        int r = 8 + (int)(t * 44);
+        g.arc(120, HIT_Y, r, 0, 360, t < 0.5f ? 3 : 1, c);
+        if (lastJudge_ == 2) {
+            /* full-width precision flash fading out */
+            uint16_t fc = gfx::mix(c, gfx::lv565(0x000000), t);
+            g.fillRect(30, HIT_Y - 3, 210, HIT_Y + 5, fc);
+        }
     }
 
-    /* markers */
+    /* markers on the audio clock */
     for (int i = 0; i < MAX_MARKERS; i++) {
         int b = markerBeat_[i];
         if (b < 0) continue;
-        float y = markerY(b, now);
-        if (y > HIT_Y + 26) {
-            /* passed: miss */
+        float timeToHit = beatTimeMs(b) - (float)audioPosMs();
+        if (timeToHit < -150) {
             markerBeat_[i] = -1;
             misses_++;
             combo_ = 0;
             mult_ = 1;
             lastJudge_ = 0;
             lastJudgeMs_ = now;
+            shakeUntil_ = now + 220;
             continue;
         }
+        float y = markerY(b);
+        if (y < SPAWN_Y - 8) continue;
         int cy = (int)y;
         float near = 1.0f - fabsf(y - HIT_Y) / (HIT_Y - SPAWN_Y);
         uint16_t c = gfx::mix(gfx::lv565(0x909090), gfx::lv565(0xFFFFFF), near);
@@ -388,10 +418,11 @@ static void drawPlay(uint32_t now) {
         }
     }
 
-    /* progress: beats done */
+    /* progress */
     int totalH = HIT_Y - SPAWN_Y;
     g.fillRect(6, SPAWN_Y, 7, SPAWN_Y + totalH, gfx::lv565(0x141414));
-    int done = (int)(totalH * (float)beatCount_ / beatsTotal_);
+    int done = (int)(totalH * ((float)audioPosMs() / (beatsTotal_ * beatMs_)));
+    if (done > totalH) done = totalH;
     if (done > 0) g.fillRect(6, SPAWN_Y + totalH - done, 7, SPAWN_Y + totalH, gfx::lv565(0xC0C0C0));
 
     lv_obj_invalidate(canvas_);
@@ -400,28 +431,35 @@ static void drawPlay(uint32_t now) {
 static void playTick() {
     uint32_t now = millis();
 
-    /* keep the drum loop rolling */
-    if (useDrums_ && !audio.musicPlaying()) {
-        audio.playFile(drumFiles_[0], false);
+    /* keep the drum loop rolling; accumulate an absolute audio position */
+    if (src_ == SRC_FILE) {
+        if (!audio.musicPlaying()) audio.playFile(drumFiles_[0], false);
+        uint32_t pos = audio.musicPosMs();
+        uint32_t len = audio.musicLenMs() ? audio.musicLenMs() : 1;
+        uint32_t delta = (pos >= filePosLast_) ? pos - filePosLast_
+                                               : pos + (len - filePosLast_);
+        filePosAbs_ += delta;
+        filePosLast_ = pos;
     }
 
-    /* spawn markers ahead of time */
+    /* spawn markers ahead on the audio clock */
     while (markerHead_ < beatsTotal_) {
         int next = markerHead_ + 1;
-        uint32_t spawnT = hitTimeMs(next) - TRAVEL_MS;
-        if ((int32_t)(now - spawnT) >= 0) {
+        if (beatTimeMs(next) - (float)audioPosMs() <= TRAVEL_MS) {
             markerHead_ = next;
-            spawnMarker(next);
+            for (int i = 0; i < MAX_MARKERS; i++) {
+                if (markerBeat_[i] == -1) { markerBeat_[i] = next; break; }
+            }
         } else {
             break;
         }
     }
 
     /* run finished once the last beat has been hit or dropped */
-    if (markerHead_ >= beatsTotal_) {
+    if (markerHead_ >= beatsTotal_ && audioPosMs() > beatTimeMs(beatsTotal_) + 900) {
         bool active = false;
         for (int i = 0; i < MAX_MARKERS; i++) active |= markerBeat_[i] >= 0;
-        if (!active && now > hitTimeMs(beatsTotal_) + 900) {
+        if (!active) {
             endPlay();
             return;
         }
@@ -429,6 +467,13 @@ static void playTick() {
 
     /* guitar attack / footswitch / knob click = judge */
     if (dsp.takeOnset() || controls.extClick() || controls.encoderClick()) judgeHit(now);
+
+    /* camera shake on MISS */
+    if (now < shakeUntil_ && canvas_ && lv_obj_is_valid(canvas_)) {
+        lv_obj_set_pos(canvas_, (esp_random() % 5) - 2, 24 + (esp_random() % 5) - 2);
+    } else if (canvas_ && lv_obj_is_valid(canvas_)) {
+        lv_obj_set_pos(canvas_, 0, 24);
+    }
 
     drawPlay(now);
 }
@@ -469,6 +514,7 @@ void rhythm_open() {
 
 void rhythm_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
+    audio.drumsStop();
     audio.metroStop();
     audio.stopMusic();
     arcade::freeCanvas(&buf_);

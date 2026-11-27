@@ -10,6 +10,7 @@
 #include "storage_manager.h"
 #include "controls.h"
 #include "led_fx.h"
+#include "tap_tempo.h"
 #include <lvgl.h>
 
 static lv_obj_t* scr_ = nullptr;
@@ -21,42 +22,9 @@ static lv_obj_t* ddPattern_ = nullptr;
 static lv_obj_t* btnRun_ = nullptr;
 static lv_obj_t* btnTap_ = nullptr;
 static lv_timer_t* tick_ = nullptr;
-static uint32_t tapTimes_[4] = {0, 0, 0, 0};
-static int tapCount_ = 0;
+static TapTempo tap_;
 
 static const char* PATTERNS = "1/4\n1/8\n1/8 pick\n1/16\nSyncop";
-
-/* tap tempo: average of the last intervals -> BPM */
-static void tapTempo() {
-    uint32_t now = millis();
-    if (tapCount_ > 0 && now - tapTimes_[(tapCount_ - 1) % 4] > 2000) {
-        tapCount_ = 0;   /* stale phrase: start over */
-    }
-    tapTimes_[tapCount_ % 4] = now;
-    tapCount_++;
-    if (tapCount_ < 2) {
-        ui::toast("KEEP TAPPING...", 900);
-        return;
-    }
-    int n = tapCount_ > 4 ? 4 : tapCount_;
-    uint32_t t[4];
-    int c = n;
-    for (int i = 0; i < c; i++) t[i] = tapTimes_[(tapCount_ - c + i) % 4];
-    float intervals = 0;
-    for (int i = 1; i < c; i++) intervals += (float)(t[i] - t[i - 1]);
-    float avg = intervals / (c - 1);
-    if (avg < 1) avg = 1;
-    int bpm = (int)(60000.0f / avg + 0.5f);
-    if (bpm < 40) bpm = 40;
-    if (bpm > 240) bpm = 240;
-    if (spinBpm_ && lv_obj_is_valid(spinBpm_)) lv_spinbox_set_value(spinBpm_, bpm);
-    SysConfig cfg = storage.getConfig();
-    cfg.strobeBpm = (uint16_t)bpm;
-    storage.updateConfig(cfg);
-    char buf[24];
-    snprintf(buf, sizeof(buf), "TAP TEMPO %d BPM", bpm);
-    ui::toast(buf, 1200);
-}
 
 static void saveSettings() {
     SysConfig c = storage.getConfig();
@@ -69,6 +37,22 @@ static void saveSettings() {
 
 static void spin_cb(lv_event_t*) { saveSettings(); }
 static void dd_cb(lv_event_t*) { saveSettings(); }
+
+/* tap tempo: shared estimator -> spinbox + config */
+static void tapTempo() {
+    int bpm = tap_.tap(millis(), 40, 240);
+    if (bpm <= 0) {
+        ui::toast("KEEP TAPPING...", 900);
+        return;
+    }
+    if (spinBpm_ && lv_obj_is_valid(spinBpm_)) lv_spinbox_set_value(spinBpm_, bpm);
+    SysConfig cfg = storage.getConfig();
+    cfg.strobeBpm = (uint16_t)bpm;
+    storage.updateConfig(cfg);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "TAP TEMPO %d BPM", bpm);
+    ui::toast(buf, 1200);
+}
 
 static void tapTempoFwd(lv_event_t*) { tapTempo(); }
 
@@ -222,7 +206,7 @@ void app_killswitch_open() {
 
 void app_killswitch_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
-    tapCount_ = 0;
+    tap_.reset();
     /* keep a strobe started from the shade running; only sync widget state */
     if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
     cardState_ = lblState_ = swLatch_ = spinBpm_ = ddPattern_ = btnRun_ = btnTap_ = nullptr;
