@@ -7,6 +7,7 @@
  */
 #include "boot_splash.h"
 #include "gfx.h"
+#include "ui_desktop.h"
 #include <Arduino.h>
 #include "config.h"
 #include <lvgl.h>
@@ -245,7 +246,7 @@ void finish(uint32_t ms) {
 void shutdown() {
     /* the canvas dies together with its screen; never call
        lv_canvas_set_buffer(nullptr) - LVGL spins on a NULL buffer */
-    if (scr_ && lv_obj_is_valid(scr_)) lv_obj_del(scr_);
+    ui::deleteScreenSoon(scr_);
     scr_ = nullptr;
     canvas_ = nullptr;
     if (buf_) {

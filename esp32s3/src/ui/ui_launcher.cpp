@@ -8,6 +8,7 @@
 #include "battery_monitor.h"
 #include "wireless_manager.h"
 #include "controls.h"
+#include "ui_desktop.h"
 #include "tap_tempo.h"
 #include <esp_heap_caps.h>
 #include <math.h>
@@ -23,6 +24,10 @@ void app_ledstudio_open();
 void app_ledstudio_close();
 void app_tuner_open();
 void app_tuner_close();
+void app_fx_open();
+void app_fx_close();
+void app_setlist_open();
+void app_setlist_close();
 void app_settings_open();
 void app_settings_close();
 
@@ -36,6 +41,8 @@ static const AppDef APPS[APP_COUNT - 1] = {
     { "Killswitch FX",   chrome::ICON_KILLSWITCH, app_killswitch_open, app_killswitch_close, nullptr },
     { "Chrome LED",      chrome::ICON_LED,        app_ledstudio_open, app_ledstudio_close, nullptr },
     { "Tuner 27\"",      chrome::ICON_TUNER,      app_tuner_open,     app_tuner_close,     nullptr },
+    { "Amp & FX",        chrome::ICON_FX,         app_fx_open,        app_fx_close,        nullptr },
+    { "Setlist Mode",    chrome::ICON_SETLIST,    app_setlist_open,   app_setlist_close,   nullptr },
     { "Settings",        chrome::ICON_SETTINGS,   app_settings_open,  app_settings_close,  nullptr },
 };
 
@@ -170,6 +177,49 @@ static void drawBattery() {
 }
 
 /* ================================================================== */
+/* Dock bar: 4 pinned quick-access icons                               */
+/* ================================================================== */
+static lv_obj_t* dockBar_ = nullptr;
+
+static void dock_cb(lv_event_t* e) {
+    AppId id = (AppId)(uintptr_t)lv_event_get_user_data(e);
+    ui::openApp(id);
+}
+
+static void buildDock(lv_obj_t* page) {
+    dockBar_ = lv_obj_create(page);
+    lv_obj_remove_style_all(dockBar_);
+    lv_obj_set_size(dockBar_, 216, 52);
+    lv_obj_align(dockBar_, LV_ALIGN_TOP_MID, 0, 270 - 58);
+    lv_obj_set_style_bg_color(dockBar_, lv_color_hex(0x1A1A1A), 0);
+    lv_obj_set_style_bg_opa(dockBar_, LV_OPA_70, 0);
+    lv_obj_set_style_radius(dockBar_, 18, 0);
+    lv_obj_set_style_border_width(dockBar_, 1, 0);
+    lv_obj_set_style_border_color(dockBar_, lv_color_hex(0x4A4A4A), 0);
+
+    static const AppId dockIds[4] = {APP_TUNER, APP_KILLSWITCH, APP_FX, APP_ARCADE};
+    static const chrome::IconId dockIcons[4] = {
+        chrome::ICON_TUNER, chrome::ICON_KILLSWITCH,
+        chrome::ICON_FX, chrome::ICON_ARCADE
+    };
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t* b = lv_btn_create(dockBar_);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, 44, 44);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 8 + i * 50, 4);
+        lv_obj_set_style_radius(b, 14, 0);
+        lv_obj_set_style_bg_color(b, chrome::CARD_HI(), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_border_color(b, chrome::SILVER_DIM(), 0);
+        lv_obj_t* ic = lv_img_create(b);
+        lv_img_set_src(ic, chrome::icon(dockIcons[i]));
+        lv_obj_align(ic, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_add_event_cb(b, dock_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)dockIds[i]);
+    }
+}
+
+/* ================================================================== */
 /* Page 1: telemetry + app grid                                        */
 /* ================================================================== */
 static void app_tile_cb(lv_event_t* e) {
@@ -239,7 +289,7 @@ static void buildTelemetry(lv_obj_t* page) {
 }
 
 static void buildAppGrid(lv_obj_t* page) {
-    for (int i = 0; i < APP_COUNT - 1; i++) {
+    for (int i = 0; i < 6 && i < APP_COUNT - 1; i++) {
         int col = i % 3;
         int row = i / 3;
         int x = 12 + col * 74;
@@ -265,6 +315,20 @@ static void buildAppGrid(lv_obj_t* page) {
         lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, 0);
 
+        /* spring press: scale 0.92 -> 1.0 via lv_anim on the tile transform */
+        lv_obj_add_event_cb(tile, [](lv_event_t* e) {
+            lv_obj_t* t = lv_event_get_target(e);
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, t);
+            lv_anim_set_values(&a, 230, 256);  /* zoom*256: 0.9 -> 1.0 */
+            lv_anim_set_time(&a, 180);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_set_exec_cb(&a, [](void* var, int32_t v) {
+                lv_obj_set_style_transform_zoom((lv_obj_t*)var, (uint16_t)v, 0);
+            });
+            lv_anim_start(&a);
+        }, LV_EVENT_CLICKED, nullptr);
         lv_obj_add_event_cb(tile, app_tile_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)(i + 1));
         lv_group_add_obj(desktopGroup_, tile);
     }
@@ -273,9 +337,37 @@ static void buildAppGrid(lv_obj_t* page) {
 /* ================================================================== */
 /* Page 2: system info                                                 */
 /* ================================================================== */
+static void buildHalfCard(lv_obj_t* page, int x, chrome::IconId icId,
+                          const char* title, const char* sub, AppId app) {
+    lv_obj_t* fc = card(page, 104, 62);
+    lv_obj_align(fc, LV_ALIGN_TOP_LEFT, x, 6);
+    lv_obj_add_flag(fc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(fc, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* ic = lv_img_create(fc);
+    lv_img_set_src(ic, icon(icId));
+    lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 0);
+
+    lv_obj_t* t = lv_label_create(fc);
+    lv_label_set_text(t, title);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(t, WHITE(), 0);
+    lv_obj_align(t, LV_ALIGN_BOTTOM_MID, 0, -2);
+
+    (void)sub;
+    lv_obj_add_event_cb(fc, [](lv_event_t* e) {
+        ui::openApp((AppId)(uintptr_t)lv_event_get_user_data(e));
+    }, LV_EVENT_CLICKED, (void*)(uintptr_t)app);
+}
+
+static void buildTopRow(lv_obj_t* page) {
+    buildHalfCard(page, 12, chrome::ICON_FX, "AMP & FX", "", APP_FX);
+    buildHalfCard(page, 124, chrome::ICON_SETLIST, "SETLIST", "", APP_SETLIST);
+}
+
 static void buildSystemPage(lv_obj_t* page) {
-    lv_obj_t* sys = card(page, 216, 118);
-    lv_obj_align(sys, LV_ALIGN_TOP_MID, 0, 6);
+    lv_obj_t* sys = card(page, 216, 108);
+    lv_obj_align(sys, LV_ALIGN_TOP_MID, 0, 74);
 
     lv_obj_t* t = lv_label_create(sys);
     lv_label_set_text(t, "SYSTEM");
@@ -294,7 +386,7 @@ static void buildSystemPage(lv_obj_t* page) {
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(hint, MID(), 0);
     lv_label_set_text(hint, "drag top edge: shade - pill: home");
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 10, -5);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_LEFT, 10, -4);
 }
 
 /* Quick Killswitch / BPM Tap widget on the second desktop page */
@@ -318,8 +410,8 @@ static void quickTap_cb(lv_event_t*) {
 }
 
 static void buildQuickPanel(lv_obj_t* page) {
-    lv_obj_t* cardQ = card(page, 216, 118);
-    lv_obj_align(cardQ, LV_ALIGN_TOP_MID, 0, 130);
+    lv_obj_t* cardQ = card(page, 216, 84);
+    lv_obj_align(cardQ, LV_ALIGN_TOP_MID, 0, 188);
 
     lv_obj_t* t = lv_label_create(cardQ);
     lv_label_set_text(t, "QUICK KILLSWITCH / BPM");
@@ -330,8 +422,8 @@ static void buildQuickPanel(lv_obj_t* page) {
 
     btnMute_ = lv_btn_create(cardQ);
     lv_obj_remove_style_all(btnMute_);
-    lv_obj_set_size(btnMute_, 94, 40);
-    lv_obj_align(btnMute_, LV_ALIGN_TOP_LEFT, 10, 26);
+    lv_obj_set_size(btnMute_, 94, 32);
+    lv_obj_align(btnMute_, LV_ALIGN_TOP_LEFT, 10, 22);
     lv_obj_set_style_radius(btnMute_, 20, 0);
     lv_obj_set_style_bg_color(btnMute_, CARD(), 0);
     lv_obj_set_style_bg_opa(btnMute_, LV_OPA_COVER, 0);
@@ -347,12 +439,12 @@ static void buildQuickPanel(lv_obj_t* page) {
     lv_obj_set_style_text_font(bpmLbl_, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(bpmLbl_, WHITE(), 0);
     lv_label_set_text_fmt(bpmLbl_, "%d BPM", (int)storage.getConfig().strobeBpm);
-    lv_obj_align(bpmLbl_, LV_ALIGN_TOP_RIGHT, -10, 24);
+    lv_obj_align(bpmLbl_, LV_ALIGN_TOP_RIGHT, -10, 20);
 
     btnTap_ = lv_btn_create(cardQ);
     lv_obj_remove_style_all(btnTap_);
-    lv_obj_set_size(btnTap_, 94, 40);
-    lv_obj_align(btnTap_, LV_ALIGN_TOP_RIGHT, -10, 66);
+    lv_obj_set_size(btnTap_, 94, 32);
+    lv_obj_align(btnTap_, LV_ALIGN_TOP_RIGHT, -10, 46);
     lv_obj_set_style_radius(btnTap_, 20, 0);
     lv_obj_set_style_bg_color(btnTap_, WHITE(), 0);
     lv_obj_set_style_bg_opa(btnTap_, LV_OPA_COVER, 0);
@@ -361,6 +453,150 @@ static void buildQuickPanel(lv_obj_t* page) {
     lv_obj_set_style_text_color(tl, lv_color_hex(0x0A0A0A), 0);
     lv_obj_center(tl);
     lv_obj_add_event_cb(btnTap_, quickTap_cb, LV_EVENT_CLICKED, nullptr);
+}
+
+/* ---------------- App Switcher carousel ---------------- */
+static lv_obj_t* switcherScr_ = nullptr;
+static lv_obj_t* switcherRow_ = nullptr;
+static lv_timer_t* switcherTick_ = nullptr;
+static bool switcherOpen_ = false;
+static AppId lastApps_[8];
+static int lastCount_ = 0;
+
+static void switcher_close_cb(lv_event_t* e) {
+    AppId id = (AppId)(uintptr_t)lv_event_get_user_data(e);
+    ui::closeAppById(id);
+    lv_obj_del(lv_obj_get_parent(lv_event_get_target(e)));
+}
+
+static void switcher_close_all_cb(lv_event_t*) {
+    for (int i = 0; i < lastCount_; i++) ui::closeAppById(lastApps_[i]);
+    switcherOpen_ = false;
+    if (switcherScr_ && lv_obj_is_valid(switcherScr_)) { lv_obj_del(switcherScr_); switcherScr_ = nullptr; }
+    ui::showDesktop();
+}
+
+static void switcher_tick(lv_timer_t*) {
+    if (!switcherOpen_) return;
+    /* encoder left/right scrolls the carousel */
+    int32_t enc = controls.takeEncoderSteps();
+    if (enc && switcherRow_) lv_obj_scroll_by(switcherRow_, enc * 40, 0, LV_ANIM_ON);
+    if (controls.encoderClick()) {
+        switcherOpen_ = false;
+        if (switcherScr_ && lv_obj_is_valid(switcherScr_)) { lv_obj_del(switcherScr_); switcherScr_ = nullptr; }
+        ui::showDesktop();
+    }
+}
+
+static void openSwitcher() {
+    lastCount_ = 0;
+    /* remember which apps are currently open (from launcher::app registry) */
+    for (int i = 0; i < APP_COUNT - 1 && lastCount_ < 8; i++) {
+        lastApps_[lastCount_++] = (AppId)(i + 1);
+    }
+
+    switcherScr_ = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(switcherScr_, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(switcherScr_, LV_OPA_90, 0);
+    lv_obj_set_style_pad_all(switcherScr_, 0, 0);
+    lv_obj_set_scrollbar_mode(switcherScr_, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t* title = lv_label_create(switcherScr_);
+    lv_label_set_text(title, "RECENT APPS");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(title, WHITE(), 0);
+    lv_obj_set_style_text_letter_space(title, 2, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+
+    switcherRow_ = lv_obj_create(switcherScr_);
+    lv_obj_remove_style_all(switcherRow_);
+    lv_obj_set_size(switcherRow_, TFT_HOR_RES, 200);
+    lv_obj_align(switcherRow_, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_flex_flow(switcherRow_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(switcherRow_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(switcherRow_, 12, 0);
+    lv_obj_set_scroll_dir(switcherRow_, LV_DIR_HOR);
+    lv_obj_set_scrollbar_mode(switcherRow_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_snap_x(switcherRow_, LV_SCROLL_SNAP_CENTER);
+
+    for (int i = 0; i < lastCount_; i++) {
+        const AppDef& a = APPS[i];
+        lv_obj_t* card = lv_obj_create(switcherRow_);
+        lv_obj_remove_style_all(card);
+        lv_obj_set_size(card, 100, 150);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0x1A1A1A), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(card, 14, 0);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x4A4A4A), 0);
+
+        lv_obj_t* ic = lv_img_create(card);
+        lv_img_set_src(ic, chrome::icon(a.icon));
+        lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 8);
+        lv_obj_t* nm = lv_label_create(card);
+        lv_label_set_text(nm, a.label);
+        lv_obj_set_style_text_font(nm, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(nm, SILVER(), 0);
+        lv_obj_set_width(nm, 96);
+        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(nm, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(nm, LV_ALIGN_TOP_MID, 0, 72);
+        lv_obj_t* x = lv_btn_create(card);
+        lv_obj_remove_style_all(x);
+        lv_obj_set_size(x, 28, 28);
+        lv_obj_align(x, LV_ALIGN_TOP_MID, 0, 100);
+        lv_obj_set_style_radius(x, 14, 0);
+        lv_obj_set_style_bg_color(x, lv_color_hex(0x3A3A3A), 0);
+        lv_obj_t* xl = lv_label_create(x);
+        lv_label_set_text(xl, LV_SYMBOL_CLOSE);
+        lv_obj_set_style_text_color(xl, WHITE(), 0);
+        lv_obj_center(xl);
+        lv_obj_add_event_cb(x, switcher_close_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)(i + 1));
+
+        lv_obj_t* open = lv_btn_create(card);
+        lv_obj_remove_style_all(open);
+        lv_obj_set_size(open, 100, 30);
+        lv_obj_align(open, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_set_style_radius(open, 14, 0);
+        lv_obj_set_style_bg_color(open, chrome::SILVER(), 0);
+        lv_obj_t* ol = lv_label_create(open);
+        lv_label_set_text(ol, "OPEN");
+        lv_obj_set_style_text_color(ol, lv_color_hex(0x0A0A0A), 0);
+        lv_obj_center(ol);
+        lv_obj_add_event_cb(open, [](lv_event_t* e) {
+            AppId id = (AppId)(uintptr_t)lv_event_get_user_data(e);
+            switcherOpen_ = false;
+            if (switcherScr_ && lv_obj_is_valid(switcherScr_)) { lv_obj_del(switcherScr_); switcherScr_ = nullptr; }
+            ui::openApp(id);
+        }, LV_EVENT_CLICKED, (void*)(uintptr_t)(i + 1));
+    }
+
+    /* close-all button */
+    lv_obj_t* closeAll = lv_btn_create(switcherScr_);
+    lv_obj_remove_style_all(closeAll);
+    lv_obj_set_size(closeAll, 180, 40);
+    lv_obj_align(closeAll, LV_ALIGN_BOTTOM_MID, 0, -16);
+    lv_obj_set_style_radius(closeAll, 20, 0);
+    lv_obj_set_style_bg_color(closeAll, chrome::WHITE(), 0);
+    lv_obj_t* cl = lv_label_create(closeAll);
+    lv_label_set_text(cl, "CLOSE ALL / CLEAR RAM");
+    lv_obj_set_style_text_color(cl, lv_color_hex(0x0A0A0A), 0);
+    lv_obj_center(cl);
+    lv_obj_add_event_cb(closeAll, switcher_close_all_cb, LV_EVENT_CLICKED, nullptr);
+
+    lv_scr_load(switcherScr_);
+    switcherOpen_ = true;
+    if (!switcherTick_) switcherTick_ = lv_timer_create(switcher_tick, 120, nullptr);
+}
+
+void toggleSwitcher() {
+    if (switcherOpen_) {
+        switcherOpen_ = false;
+        if (switcherScr_ && lv_obj_is_valid(switcherScr_)) { lv_obj_del(switcherScr_); switcherScr_ = nullptr; }
+        ui::showDesktop();
+    } else {
+        openSwitcher();
+    }
 }
 
 static void pager_scroll_cb(lv_event_t* e) {
@@ -404,12 +640,14 @@ void build() {
     lv_obj_clear_flag(page1, LV_OBJ_FLAG_SCROLLABLE);
     buildTelemetry(page1);
     buildAppGrid(page1);
+    buildDock(page1);
 
     lv_obj_t* page2 = lv_obj_create(pager_);
     lv_obj_remove_style_all(page2);
     lv_obj_set_size(page2, TFT_HOR_RES, 270);
     lv_obj_set_pos(page2, TFT_HOR_RES, 0);   /* page 2 sits right of page 1 */
     lv_obj_clear_flag(page2, LV_OBJ_FLAG_SCROLLABLE);
+    buildTopRow(page2);
     buildSystemPage(page2);
     buildQuickPanel(page2);
 

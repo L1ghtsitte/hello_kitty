@@ -1,0 +1,4 @@
+49 sim boot GuitarOS Chrome v2.0.0
+44 sim boot GuitarOS Chrome v2.0.0
+45 sim boot GuitarOS Chrome v2.0.0
+47 sim boot GuitarOS Chrome v2.0.0

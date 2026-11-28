@@ -61,8 +61,8 @@
 /* ---------------- Audio ---------------- */
 #define AUDIO_SAMPLE_RATE   44100
 #define AUDIO_MIX_FRAMES    256     /* frames per mixer block */
-#define AUDIO_I2S_DMA_BUF   8       /* dma_buf_count */
-#define AUDIO_I2S_DMA_LEN   256     /* dma_buf_len (frames) */
+#define AUDIO_I2S_DMA_BUF   4       /* dma_buf_count (latency) */
+#define AUDIO_I2S_DMA_LEN   128     /* dma_buf_len (frames) */
 #define SFX_MAX_VOICES      3
 #define SFX_MAX_BYTES       (2U * 1024U * 1024U)   /* per sample, PSRAM */
 #define SYNTH_MAX_VOICES    4
@@ -74,7 +74,7 @@
 #define GUITAR_ADC_RING     2048    /* raw sample ring */
 #define DSP_YIN_WINDOW      1024
 #define DSP_YIN_TMIN        24      /* 333 Hz */
-#define DSP_YIN_TMAX        320     /* 25 Hz */
+#define DSP_YIN_TMAX        400     /* 20 Hz: baritone Drop F#/F#0 */
 #define DSP_FFT_SAMPLES     256
 #define BAND_COUNT          8
 
@@ -125,7 +125,22 @@ struct SysConfig {
     char    apPass[65];
     /* Bluetooth */
     bool    btEnabled;
+    uint8_t bleRole;            /* 0 = BLE MIDI, 1 = BLE HID (tab reader) */
     char    btName[33];
+    /* Wireless monitor (ESP-NOW audio TX to the belt-pack receiver) */
+    bool    espnowEnabled;
+    uint8_t espnowChan;         /* 1..13, receiver auto-scans anyway */
+    char    espnowPeer[18];     /* "AA:BB:CC:DD:EE:FF" or empty */
+    /* Amp & FX processor */
+    bool    fxOn;               /* FX chain owns the ADC */
+    bool    fxBypass;           /* dry bypass: analog path only */
+    float   fxGain;             /* 0..1 drive */
+    float   fxTone;             /* 0..1 post-clip LPF */
+    float   fxTime;             /* delay ms 0..800 */
+    float   fxFb;               /* delay feedback 0..0.85 */
+    float   fxMix;              /* delay mix 0..1 */
+    float   fxMaster;           /* 0..1 output level */
+    uint8_t fxPreset;           /* 0..3 */
     /* Screen */
     uint8_t brightness;         /* 10..255 */
     uint8_t rotation;           /* 0..3 */
@@ -160,6 +175,8 @@ struct SysConfig {
     /* Battery calibration */
     float   batCalFull;         /* mV at 100% */
     float   batCalEmpty;        /* mV at 0% */
+    float   batScale;           /* divider correction: measured / displayed */
+    bool    calibrated;         /* first-boot wizard completed */
 
     SysConfig() {
         wifiMode = 0;
@@ -169,6 +186,18 @@ struct SysConfig {
         memset(apPass, 0, sizeof(apPass));
         btEnabled = true;
         memset(btName, 0, sizeof(btName));
+        espnowEnabled = false;
+        espnowChan = 1;
+        memset(espnowPeer, 0, sizeof(espnowPeer));
+        fxOn = false;
+        fxBypass = false;
+        fxGain = 0.45f;
+        fxTone = 0.55f;
+        fxTime = 220.0f;
+        fxFb = 0.25f;
+        fxMix = 0.15f;
+        fxMaster = 0.8f;
+        fxPreset = 1;
         brightness = 200;
         memset(language, 0, sizeof(language));
         memset(themeProfile, 0, sizeof(themeProfile));
@@ -197,6 +226,8 @@ struct SysConfig {
         strobePattern = 1;
         batCalFull = 4200.0f;
         batCalEmpty = 3300.0f;
+        batScale = 1.0f;
+        calibrated = false;
         memset(wallpaperPath, 0, sizeof(wallpaperPath));
         strncpy(wallpaperPath, "/themes/liquid_chrome/wallpaper.bin", sizeof(wallpaperPath) - 1);
         displayOrientation = 0;
@@ -211,12 +242,16 @@ struct TuningDef {
 };
 
 static const TuningDef TUNINGS[] = {
-    { "Drop A (27\")",  { "A1", "E2", "A2", "D3", "F#3", "B3" },
-      { 55.00f, 82.41f, 110.00f, 146.83f, 185.00f, 246.94f } },
-    { "Drop G#",        { "G#1", "C#2", "F#2", "B2", "E3", "G#3" },
-      { 51.91f, 69.30f, 92.50f, 123.47f, 164.81f, 207.65f } },
-    { "Standard Baritone", { "B1", "E2", "A2", "D3", "F#3", "B3" },
+    { "B STD",       { "B1", "E2", "A2", "D3", "F#3", "B3" },
       { 61.74f, 82.41f, 110.00f, 146.83f, 185.00f, 246.94f } },
+    { "DROP A",      { "A1", "E2", "A2", "D3", "F#3", "B3" },
+      { 55.00f, 82.41f, 110.00f, 146.83f, 185.00f, 246.94f } },
+    { "DROP G",      { "G1", "C2", "F2", "B2", "D3", "G3" },
+      { 49.00f, 65.41f, 87.31f, 123.47f, 146.83f, 196.00f } },
+    { "DROP F#",     { "F#1", "B1", "E2", "A2", "C#3", "F#3" },
+      { 46.25f, 61.74f, 82.41f, 110.00f, 138.59f, 185.00f } },
+    { "CHROM",       { "-", "-", "-", "-", "-", "-" },
+      { 0, 0, 0, 0, 0, 0 } },
 };
 #define TUNING_COUNT (sizeof(TUNINGS) / sizeof(TUNINGS[0]))
 

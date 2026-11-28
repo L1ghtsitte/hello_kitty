@@ -130,20 +130,20 @@ void File::close() {
 }
 
 File FS::open(const String& path, const char* mode) {
-    std::string p = path.std();
+    std::string p = simNormalize(path.std());
     std::string host = g_simFsRoot + (p.empty() || p[0] != '/' ? "/" : "") + p;
     return File(host, mode);
 }
 
 File FS::open(const char* path, const char* mode) {
-    std::string p = path ? path : "";
+    std::string p = path ? simNormalize(path) : "";
     std::string host = g_simFsRoot + (p.empty() || p[0] != '/' ? "/" : "") + p;
     return File(host, mode);
 }
 
 bool FS::exists(const String& path) const {
     std::error_code ec;
-    return std::filesystem::exists(g_simFsRoot + path.std(), ec);
+    return std::filesystem::exists(g_simFsRoot + simNormalize(path.std()), ec);
 }
 
 }  // namespace fs

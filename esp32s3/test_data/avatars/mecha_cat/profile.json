@@ -1,0 +1,25 @@
+{
+  "name": "Mecha Cat",
+  "fps": 24,
+  "states": {
+    "idle": [
+      "idle_0.bin"
+    ],
+    "smile": [
+      "smile_0.bin"
+    ],
+    "rage": [
+      "rage_0.bin"
+    ],
+    "solo": [
+      "solo_0.bin"
+    ],
+    "sleep": [
+      "sleep_0.bin"
+    ],
+    "strobe": [
+      "strobe_0.bin"
+    ]
+  },
+  "desc": "Cyber cat in a visor helmet"
+}

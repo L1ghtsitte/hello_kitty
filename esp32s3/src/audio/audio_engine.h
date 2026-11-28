@@ -61,6 +61,10 @@ public:
     bool playSynthPad(uint8_t idx);
     static const char* synthPadName(uint8_t idx);
 
+    /* GuitarFX feed: one frame of the 32 kHz processed guitar output;
+       resampled to the 44.1 kHz mix and pushed into the shared ring */
+    bool feedExternal(int16_t l, int16_t r);
+
     /* Tiny synth (BLE MIDI / game overdrive voice) */
     void synthNoteOn(uint8_t note, uint8_t velocity);
     void synthNoteOff(uint8_t note);
@@ -145,6 +149,9 @@ private:
         uint32_t seed = 0;
     };
     PadVoice pads_[2];
+
+    /* external (FX) resampler */
+    void* resamplerExt_ = nullptr;
 
     /* synth voices */
     struct SynthVoice {

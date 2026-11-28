@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 
+
 StorageManager storage;
 
 namespace fs2 = std::filesystem;
@@ -17,7 +18,11 @@ namespace fs2 = std::filesystem;
 static fs2::path simRoot_;
 
 static fs2::path hostPath(const String& rel) {
-    return simRoot_ / (rel.length() ? rel.c_str() + 1 : "");
+    /* normalize: "/fs/system/x" (mount-prefixed) and "/system/x"
+       (project-relative) both land in <simRoot>/system/x */
+    String r = rel;
+    if (r.startsWith("/fs/")) r = r.substring(3);
+    return simRoot_ / (r.length() ? r.c_str() + 1 : "");
 }
 
 static void simDefaultConfig(SysConfig& c) {
@@ -26,6 +31,7 @@ static void simDefaultConfig(SysConfig& c) {
     strlcpy(c.apPass, "chromemetal", sizeof(c.apPass));
     c.wifiMode = 2;
     c.sleepTimeoutSec = 0;
+    c.calibrated = true;   /* sim: skip the wizard by default */
 }
 
 static String cfgToJson(const SysConfig& c) {
@@ -61,6 +67,8 @@ static String cfgToJson(const SysConfig& c) {
     doc["strobe"]["pattern"] = c.strobePattern;
     doc["battery"]["calFull"] = c.batCalFull;
     doc["battery"]["calEmpty"] = c.batCalEmpty;
+    doc["battery"]["scale"] = c.batScale;
+    doc["system"]["calibrated"] = c.calibrated;
     String out;
     serializeJson(doc, out);
     return out;
@@ -98,6 +106,8 @@ static void cfgFromJson(const JsonDocument& doc, SysConfig& c) {
     c.strobePattern = doc["strobe"]["pattern"] | 1;
     c.batCalFull = doc["battery"]["calFull"] | 4200.0f;
     c.batCalEmpty = doc["battery"]["calEmpty"] | 3300.0f;
+    c.batScale = doc["battery"]["scale"] | 1.0f;
+    c.calibrated = doc["system"]["calibrated"] | false;
 }
 
 bool StorageManager::begin() {
@@ -124,6 +134,11 @@ bool StorageManager::begin() {
         cfg_ = def;
         writeStringToFile(path(FILE_CONFIG), cfgToJson(def));
     }
+    if (!exists(path("/system/setlist.json"))) {
+        writeStringToFile(path("/system/setlist.json"),
+            "{\"songs\":["
+            "{\"name\":\"SIM DEMO SONG\",\"tuning\":1,\"bpm\":140,\"ledMode\":2,\"ledBright\":100,\"track\":\"\"}]}");
+    }
     if (!exists(path(FILE_RECORDS))) {
         writeStringToFile(path(FILE_RECORDS),
             "{\"avatar_best\":0,\"runner_best\":0,\"rhythm_best\":0,\"difficulty\":1}");
@@ -147,6 +162,7 @@ bool StorageManager::begin() {
 bool StorageManager::remount() { return true; }
 
 void StorageManager::healthCheck() {}   /* setOnSdChange is inline in the header */
+bool StorageManager::removeFromFallback(const String&) { return false; }
 
 bool StorageManager::listDir(const String& absPath, std::vector<DirEntry>& out) {
     out.clear();

@@ -439,6 +439,14 @@ bool AudioEngine::triggerSample(const String& path) {
 }
 
 /* ---------------- synth ---------------- */
+bool AudioEngine::feedExternal(int16_t l, int16_t r) {
+    if (!resamplerExt_) {
+        resamplerExt_ = new Resampler();
+        ((Resampler*)resamplerExt_)->reset(32000.0f);
+    }
+    return ((Resampler*)resamplerExt_)->feed(s_ring, l, r);
+}
+
 bool AudioEngine::playSynthPad(uint8_t idx) {
     if (idx > 7) return false;
     /* two rotating pad slots */

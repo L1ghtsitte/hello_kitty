@@ -36,8 +36,9 @@ lv_obj_t* slider(lv_obj_t* parent, int w, int h, int32_t min, int32_t max, int32
 /* Circular chrome transport button (filled = primary) */
 lv_obj_t* roundBtn(lv_obj_t* parent, int d, const char* symbol, bool filled,
                    lv_event_cb_t cb, void* user_data = nullptr);
-/* Quick toggle tile for the control center */
-lv_obj_t* toggleTile(lv_obj_t* parent, const char* symbol, const char* caption);
+/* Quick toggle tile for the control center (touch-sized).
+   Callers may attach an SVG image glyph as child 0 and a caption as child 1. */
+lv_obj_t* toggleTileGlyph(lv_obj_t* parent, const char* caption, int w = 66, int h = 48);
 /* Phone-style list row card */
 lv_obj_t* listRow(lv_obj_t* parent, int w, int h, const char* title);
 
@@ -50,7 +51,7 @@ lv_obj_t* backBtn(lv_obj_t* scr, lv_event_cb_t cb);
 enum IconId : uint8_t {
     ICON_ARCADE = 0, ICON_MUSIC, ICON_KILLSWITCH, ICON_LED,
     ICON_TUNER, ICON_SETTINGS, ICON_AVATAR, ICON_RUNNER, ICON_RHYTHM,
-    ICON_COUNT
+    ICON_FX, ICON_SETLIST, ICON_COUNT
 };
 
 /* Renders all app icons into PSRAM canvases. Call once from ui::begin(). */

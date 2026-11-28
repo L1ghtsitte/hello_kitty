@@ -138,7 +138,7 @@ static void buildSetup() {
         opts += String("\nDrums: ") + drumFiles_[0].substring(drumFiles_[0].lastIndexOf('/') + 1);
     ddSrc_ = lv_dropdown_create(scr_);
     lv_dropdown_set_options(ddSrc_, opts.c_str());
-    lv_obj_set_width(ddSrc_, 190);
+    lv_obj_set_width(ddSrc_, 216);
     lv_obj_align(ddSrc_, LV_ALIGN_TOP_LEFT, 12, 144);
     lv_obj_set_style_bg_color(ddSrc_, chrome::CARD(), 0);
     lv_obj_set_style_text_color(ddSrc_, chrome::WHITE(), 0);
@@ -325,7 +325,7 @@ static void buildResultUI() {
 }
 
 void rhythm_restart() {
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     arcade::freeCanvas(&buf_);
     canvas_ = nullptr;
     g.buf = nullptr;
@@ -519,7 +519,7 @@ void rhythm_close() {
     audio.stopMusic();
     arcade::freeCanvas(&buf_);
     g.buf = nullptr;
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     canvas_ = nullptr;
     spinBpm_ = ddSrc_ = btnStart_ = nullptr;
     phase_ = PH_SETUP;

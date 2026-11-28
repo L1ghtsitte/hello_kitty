@@ -132,7 +132,7 @@ void app_killswitch_open() {
     lv_spinbox_set_range(spinBpm_, 40, 240);
     lv_spinbox_set_digit_format(spinBpm_, 3, 0);
     lv_spinbox_set_value(spinBpm_, c.strobeBpm);
-    lv_obj_set_size(spinBpm_, 90, 34);
+    lv_obj_set_size(spinBpm_, 102, 34);
     lv_obj_align(spinBpm_, LV_ALIGN_TOP_LEFT, 12, 182);
     lv_obj_set_style_bg_color(spinBpm_, chrome::CARD(), 0);
     lv_obj_set_style_text_color(spinBpm_, chrome::WHITE(), 0);
@@ -149,8 +149,8 @@ void app_killswitch_open() {
     ddPattern_ = lv_dropdown_create(scr_);
     lv_dropdown_set_options(ddPattern_, PATTERNS);
     lv_dropdown_set_selected(ddPattern_, c.strobePattern % STROBE_PATTERN_COUNT);
-    lv_obj_set_width(ddPattern_, 100);
-    lv_obj_align(ddPattern_, LV_ALIGN_TOP_LEFT, 118, 182);
+    lv_obj_set_width(ddPattern_, 102);
+    lv_obj_align(ddPattern_, LV_ALIGN_TOP_LEFT, 126, 182);
     lv_obj_set_style_bg_color(ddPattern_, chrome::CARD(), 0);
     lv_obj_set_style_text_color(ddPattern_, chrome::WHITE(), 0);
     lv_obj_set_style_border_color(ddPattern_, chrome::SILVER_DIM(), 0);
@@ -208,6 +208,6 @@ void app_killswitch_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
     tap_.reset();
     /* keep a strobe started from the shade running; only sync widget state */
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     cardState_ = lblState_ = swLatch_ = spinBpm_ = ddPattern_ = btnRun_ = btnTap_ = nullptr;
 }

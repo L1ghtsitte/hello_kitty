@@ -2,7 +2,9 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
-#include <NimBLEDevice.h>
+#ifndef SIM_BUILD
+#include <WebSocketsServer.h>
+#endif
 #include <FS.h>
 
 class WirelessManager {
@@ -15,8 +17,16 @@ public:
     IPAddress apIP() const { return WiFi.softAPIP(); }
     String ipString() const;
     void setWiFiMode(uint8_t mode);
-    void setBLE(bool enabled);
+    void setBLE(bool enabled);   /* delegates to BleController */
     void sendBleMidi(uint8_t status, uint8_t data1, uint8_t data2);
+
+    /* Live web studio: WebSocket control + state broadcast (port 81) */
+#ifndef SIM_BUILD
+    void wsBroadcastState();
+    void wsEvent(uint8_t num, int type, uint8_t* payload, size_t len);
+#endif
+    String stateJson() const;
+    WebServer& httpServer() { return server_; }
 
 private:
     static void uploadHandler();
@@ -27,18 +37,18 @@ private:
     static void handleNotFound();
 
     WebServer server_{80};
+#ifndef SIM_BUILD
+    WebSocketsServer ws_{81};
+    uint32_t lastWsBroadcast_ = 0;
+#endif
     File uploadFile_;
     uint8_t mode_ = 0;
     bool connected_ = false;
     bool bleEnabled_ = false;
-    NimBLECharacteristic* midiChar_ = nullptr;
-    NimBLECharacteristic* appChar_ = nullptr;
-
     void startAP();
     void startSTA();
-    void startBLE();
-    void stopBLE();
     void setupRoutes();
+    static void wsEventStatic(uint8_t num, int type, uint8_t* payload, size_t len);
 };
 
 extern WirelessManager wireless;

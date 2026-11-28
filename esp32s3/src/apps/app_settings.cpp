@@ -14,6 +14,8 @@
 #include "battery_monitor.h"
 #include "audio_engine.h"
 #include "guitar_dsp.h"
+#include "espnow_audio.h"
+#include "ble_controller.h"
 #include "config.h"
 #include <lvgl.h>
 #include <esp_heap_caps.h>
@@ -37,7 +39,7 @@ static void closeScreens();
 /* Subpage scaffolding                                                 */
 /* ================================================================== */
 static lv_obj_t* beginSubpage(const char* title) {
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
     lv_obj_t* scr = ui::newScreenWithBar();
     scr_ = scr;
@@ -179,7 +181,7 @@ static void openNetwork() {
     lv_obj_t* scr = beginSubpage("NETWORK");
     SysConfig c = storage.getConfig();
     sectionLabel(scr, "WI-FI MODE", 12, 56);
-    chromeDropdown(scr, "AP\nSTA\nOFF", 130, 12, 72, c.wifiMode > 2 ? 0 : c.wifiMode, wifi_cb);
+    chromeDropdown(scr, "AP\nSTA\nOFF", 216, 12, 72, c.wifiMode > 2 ? 0 : c.wifiMode, wifi_cb);
 
     lblIp_ = lv_label_create(scr);
     lv_obj_set_style_text_font(lblIp_, &lv_font_montserrat_12, 0);
@@ -191,6 +193,56 @@ static void openNetwork() {
     qrCanvas_ = lv_canvas_create(scr);
     lv_obj_align(qrCanvas_, LV_ALIGN_TOP_MID, 0, 158);
     renderQR();
+
+    /* ---- wireless monitor (ESP-NOW audio TX) ---- */
+    sectionLabel(scr, "WIRELESS MONITOR (ESP-NOW)", 12, 148);
+    lv_obj_t* swEsp = chromeSwitch(scr, espnow.enabled(), 190, 144, [](lv_event_t* e) {
+        bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+        if (!espnow.toggle(on)) {
+            ui::toast("NO RECEIVER PAIRED - PAIR FIRST", 2400);
+            lv_obj_clear_state(lv_event_get_target(e), LV_STATE_CHECKED);
+            return;
+        }
+        SysConfig c = storage.getConfig();
+        c.espnowEnabled = on;
+        saveConfig(c);
+    });
+
+    lv_obj_t* lblCh = lv_label_create(scr);
+    lv_obj_set_style_text_font(lblCh, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(lblCh, chrome::SILVER_DIM(), 0);
+    lv_label_set_text(lblCh, "CH");
+    lv_obj_align(lblCh, LV_ALIGN_TOP_LEFT, 12, 178);
+    lv_obj_t* ddCh = chromeDropdown(scr, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13",
+                                    60, 34, 174, espnow.channel() - 1, [](lv_event_t* e) {
+        espnow.setChannel(lv_dropdown_get_selected(lv_event_get_target(e)) + 1);
+        SysConfig c = storage.getConfig();
+        c.espnowChan = espnow.channel();
+        saveConfig(c);
+    });
+    (void)ddCh;
+
+    lv_obj_t* pair = lv_btn_create(scr);
+    lv_obj_remove_style_all(pair);
+    lv_obj_set_size(pair, 108, 30);
+    lv_obj_align(pair, LV_ALIGN_TOP_LEFT, 104, 174);
+    lv_obj_set_style_bg_color(pair, chrome::WHITE(), 0);
+    lv_obj_set_style_radius(pair, 15, 0);
+    lv_obj_t* pl = lv_label_create(pair);
+    lv_label_set_text(pl, "PAIR RECEIVER");
+    lv_obj_set_style_text_font(pl, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(pl, lv_color_hex(0x0A0A0A), 0);
+    lv_obj_center(pl);
+    lv_obj_add_event_cb(pair, [](lv_event_t*) {
+        espnow.startPairing();
+        ui::toast("PAIRING: POWER ON THE RECEIVER", 2600);
+    }, LV_EVENT_CLICKED, nullptr);
+
+    lv_obj_t* espStat = lv_label_create(scr);
+    lv_obj_set_style_text_font(espStat, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(espStat, chrome::MID(), 0);
+    lv_label_set_text_fmt(espStat, "Peer: %s", espnow.paired() ? storage.getConfig().espnowPeer : "not paired");
+    lv_obj_align(espStat, LV_ALIGN_TOP_LEFT, 12, 210);
 
     lv_obj_t* note = lv_label_create(scr);
     lv_obj_set_style_text_font(note, &lv_font_montserrat_10, 0);
@@ -222,22 +274,40 @@ static void btTest_cb(lv_event_t*) {
     ui::toast("MIDI C4 sent", 1200);
 }
 
+static void bleRole_cb(lv_event_t* e) {
+    uint8_t r = (uint8_t)lv_dropdown_get_selected(lv_event_get_target(e));
+    bleCtrl.setRole(r);
+    SysConfig c = storage.getConfig();
+    c.bleRole = r;
+    saveConfig(c);
+    if (wireless.bleEnabled()) {
+        wireless.setBLE(false);
+        delay(80);
+        wireless.setBLE(true);   /* re-init the stack with the new role */
+    }
+    ui::toast(r ? "BLE HID: TAB READER" : "BLE MIDI: DAW CONTROL", 1800);
+}
+
 static void openBluetooth() {
     lv_obj_t* scr = beginSubpage("BLUETOOTH");
     SysConfig c = storage.getConfig();
     sectionLabel(scr, "BLE MIDI / APP SYNC", 12, 56);
     chromeSwitch(scr, wireless.bleEnabled(), 190, 52, bt_cb);
 
+    sectionLabel(scr, "BLE ROLE", 12, 96);
+    lv_obj_t* ddRole = chromeDropdown(scr, "MIDI (DAW control)\nHID (tab reader)", 160, 12, 112,
+                                      c.bleRole > 1 ? 1 : c.bleRole, bleRole_cb);
+    (void)ddRole;
     lv_obj_t* name = lv_label_create(scr);
     lv_obj_set_style_text_font(name, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(name, chrome::WHITE(), 0);
     lv_label_set_text_fmt(name, "Name: %s", c.btName[0] ? c.btName : "GuitarOS MIDI");
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 12, 96);
+    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 12, 152);
 
     lv_obj_t* btn = lv_btn_create(scr);
     lv_obj_remove_style_all(btn);
     lv_obj_set_size(btn, 216, 40);
-    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 150);
+    lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 186);
     lv_obj_set_style_bg_color(btn, chrome::WHITE(), 0);
     lv_obj_set_style_radius(btn, 20, 0);
     lv_obj_t* bl = lv_label_create(btn);
@@ -249,7 +319,8 @@ static void openBluetooth() {
     lv_obj_t* note = lv_label_create(scr);
     lv_obj_set_style_text_font(note, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(note, chrome::MID(), 0);
-    lv_label_set_text(note, "Onset events stream as BLE MIDI\nnotes while the bridge is on.");
+    lv_label_set_text(note, "Encoder / footswitch / killswitch stream\n"
+                            "as CC20-24, songs as Program Change.");
     lv_obj_set_width(note, 216);
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     lv_obj_align(note, LV_ALIGN_BOTTOM_MID, 0, -10);
@@ -306,10 +377,10 @@ static void openDisplay() {
     static const uint8_t vals[] = {0, 15, 30, 60, 120};
     int sel = 0;
     for (int i = 0; i < 5; i++) if (vals[i] == c.sleepTimeoutSec) sel = i;
-    chromeDropdown(scr, "Never\n15 s\n30 s\n60 s\n120 s", 130, 12, 120, sel, sleep_cb);
+    chromeDropdown(scr, "Never\n15 s\n30 s\n60 s\n120 s", 96, 12, 120, sel, sleep_cb);
 
     sectionLabel(scr, "ROTATION", 140, 104);
-    chromeDropdown(scr, "Portrait\nLandscape", 90, 140, 120, c.displayOrientation, rotation_cb);
+    chromeDropdown(scr, "Portrait\nLandscape", 96, 132, 120, c.displayOrientation, rotation_cb);
 
     sectionLabel(scr, "TOUCH INVERT X", 12, 172);
     chromeSwitch(scr, c.touchInvX, 190, 168, invX_cb);
@@ -687,7 +758,7 @@ static void closeScreens() {
     graphCanvas_ = qrCanvas_ = lblSys_ = lblVolt_ = nullptr;
     spinEmpty_ = spinFull_ = nullptr;
     agcSw_ = calLbl_ = nullptr;
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
 }
 
 /* ================================================================== */

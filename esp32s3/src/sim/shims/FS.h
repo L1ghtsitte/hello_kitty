@@ -40,6 +40,11 @@ public:
     bool exists(const String& path) const;
 };
 
+/* mount-prefix normalization shared by the FS implementation */
+static inline std::string simNormalize(const std::string& p) {
+    return p.rfind("/fs/", 0) == 0 ? p.substr(3) : p;
+}
+
 class SDFS : public FS {};
 }
 

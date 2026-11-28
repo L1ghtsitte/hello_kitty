@@ -86,6 +86,15 @@ void StorageManager::trySdRecovery() {
     }
 }
 
+bool StorageManager::removeFromFallback(const String& rel) {
+    if (!fsOK_) return false;
+    String p = String(FS_MOUNT) + (rel.startsWith("/") ? rel : "/" + rel);
+    lock();
+    bool r = LittleFS.remove(p);
+    unlock();
+    return r;
+}
+
 void StorageManager::healthCheck() {
     uint32_t now = millis();
     if (sdOK_) {
@@ -130,6 +139,13 @@ bool StorageManager::ensureTree() {
     }
     if (!exists(path(FILE_SCORE))) {
         saveScore(0);
+    }
+    if (!exists(path("/system/setlist.json"))) {
+        writeStringToFile(path("/system/setlist.json"),
+            "{\"songs\":["
+            "{\"name\":\"MACHINE HEAD\",\"tuning\":1,\"bpm\":124,\"ledMode\":3,\"ledBright\":110,\"track\":\"\"},"
+            "{\"name\":\"CITY OF BLINDING LIGHTS\",\"tuning\":0,\"bpm\":132,\"ledMode\":4,\"ledBright\":90,\"track\":\"\"},"
+            "{\"name\":\"ACOUSTIC BREAK\",\"tuning\":4,\"bpm\":90,\"ledMode\":6,\"ledBright\":60,\"track\":\"\"}]}");
     }
     if (!exists(path(FILE_RECORDS))) {
         writeStringToFile(path(FILE_RECORDS), "{\"avatar_best\":0,\"runner_easy\":0,\"runner_normal\":0,\"runner_brutal\":0,\"rhythm_best\":0}");
@@ -260,7 +276,20 @@ void StorageManager::configToJson(JsonDocument& doc) {
     doc["wifi"]["apSsid"] = cfg_.apSsid;
     doc["wifi"]["apPass"] = cfg_.apPass;
     doc["bt"]["enabled"] = cfg_.btEnabled;
+    doc["bt"]["role"] = cfg_.bleRole;
     doc["bt"]["name"] = cfg_.btName;
+    doc["espnow"]["enabled"] = cfg_.espnowEnabled;
+    doc["espnow"]["chan"] = cfg_.espnowChan;
+    doc["espnow"]["peer"] = cfg_.espnowPeer;
+    doc["fx"]["on"] = cfg_.fxOn;
+    doc["fx"]["bypass"] = cfg_.fxBypass;
+    doc["fx"]["gain"] = cfg_.fxGain;
+    doc["fx"]["tone"] = cfg_.fxTone;
+    doc["fx"]["time"] = cfg_.fxTime;
+    doc["fx"]["fb"] = cfg_.fxFb;
+    doc["fx"]["mix"] = cfg_.fxMix;
+    doc["fx"]["master"] = cfg_.fxMaster;
+    doc["fx"]["preset"] = cfg_.fxPreset;
     doc["screen"]["brightness"] = cfg_.brightness;
     doc["screen"]["rotation"] = cfg_.rotation;
     doc["screen"]["sleepSec"] = cfg_.sleepTimeoutSec;
@@ -286,6 +315,8 @@ void StorageManager::configToJson(JsonDocument& doc) {
     doc["strobe"]["pattern"] = cfg_.strobePattern;
     doc["battery"]["calFull"] = cfg_.batCalFull;
     doc["battery"]["calEmpty"] = cfg_.batCalEmpty;
+    doc["battery"]["scale"] = cfg_.batScale;
+    doc["system"]["calibrated"] = cfg_.calibrated;
 }
 
 void StorageManager::configFromJson(JsonDocument& doc) {
@@ -295,7 +326,20 @@ void StorageManager::configFromJson(JsonDocument& doc) {
     strlcpy(cfg_.apSsid, doc["wifi"]["apSsid"] | "GuitarOS", sizeof(cfg_.apSsid));
     strlcpy(cfg_.apPass, doc["wifi"]["apPass"] | "kittymetal", sizeof(cfg_.apPass));
     cfg_.btEnabled = doc["bt"]["enabled"] | true;
+    cfg_.bleRole = doc["bt"]["role"] | 0;
     strlcpy(cfg_.btName, doc["bt"]["name"] | "GuitarOS MIDI", sizeof(cfg_.btName));
+    cfg_.espnowEnabled = doc["espnow"]["enabled"] | false;
+    cfg_.espnowChan = doc["espnow"]["chan"] | 1;
+    strlcpy(cfg_.espnowPeer, doc["espnow"]["peer"] | "", sizeof(cfg_.espnowPeer));
+    cfg_.fxOn = doc["fx"]["on"] | false;
+    cfg_.fxBypass = doc["fx"]["bypass"] | false;
+    cfg_.fxGain = doc["fx"]["gain"] | 0.45f;
+    cfg_.fxTone = doc["fx"]["tone"] | 0.55f;
+    cfg_.fxTime = doc["fx"]["time"] | 220.0f;
+    cfg_.fxFb = doc["fx"]["fb"] | 0.25f;
+    cfg_.fxMix = doc["fx"]["mix"] | 0.15f;
+    cfg_.fxMaster = doc["fx"]["master"] | 0.8f;
+    cfg_.fxPreset = doc["fx"]["preset"] | 1;
     cfg_.brightness = doc["screen"]["brightness"] | 200;
     cfg_.rotation = doc["screen"]["rotation"] | 0;
     strlcpy(cfg_.language, doc["screen"]["language"] | "en", sizeof(cfg_.language));
@@ -321,6 +365,8 @@ void StorageManager::configFromJson(JsonDocument& doc) {
     cfg_.strobePattern = doc["strobe"]["pattern"] | 1;
     cfg_.batCalFull = doc["battery"]["calFull"] | 4200.0f;
     cfg_.batCalEmpty = doc["battery"]["calEmpty"] | 3300.0f;
+    cfg_.batScale = doc["battery"]["scale"] | 1.0f;
+    cfg_.calibrated = doc["system"]["calibrated"] | false;
 }
 
 SysConfig StorageManager::getConfig() {

@@ -92,7 +92,7 @@ static const char* bestKey(uint8_t m) {
 }
 
 static void openMode(uint8_t m) {
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     switch (m) {
         case MODE_AVATAR: avatar_open(); break;
         case MODE_RUNNER: runner_open(); break;
@@ -171,7 +171,7 @@ void openHub() {
 }
 
 void closeHub() {
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     ddDiff_ = nullptr;
     for (int i = 0; i < MODE_COUNT; i++) bestLbl_[i] = nullptr;
 }

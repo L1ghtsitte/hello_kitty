@@ -65,6 +65,7 @@ public:
     void healthCheck();
     /* notification fired on any SD presence change (true = SD mounted) */
     void setOnSdChange(void (*fn)(bool present)) { sdChangeCb_ = fn; }
+    bool removeFromFallback(const String& rel);   /* delete a file from the LittleFS fallback */
 
     String randomSample();                       /* random file from /samples */
 

@@ -1,4 +1,5 @@
 #include "ui_theme.h"
+#include "icon_manager.h"
 #include "config.h"
 #include "gfx.h"
 #include <esp_heap_caps.h>
@@ -98,7 +99,7 @@ lv_obj_t* slider(lv_obj_t* parent, int w, int h, int32_t min, int32_t max, int32
     lv_obj_set_style_bg_color(s, HIGHLIGHT(), LV_PART_KNOB);
     lv_obj_set_style_border_color(s, SILVER(), LV_PART_KNOB);
     lv_obj_set_style_border_width(s, 1, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s, 2, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s, 3, LV_PART_KNOB);
     if (cb) lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, user_data);
     return s;
 }
@@ -127,26 +128,17 @@ lv_obj_t* roundBtn(lv_obj_t* parent, int d, const char* symbol, bool filled,
     return b;
 }
 
-lv_obj_t* toggleTile(lv_obj_t* parent, const char* symbol, const char* caption) {
+lv_obj_t* toggleTileGlyph(lv_obj_t* parent, const char* caption, int w, int h) {
     lv_obj_t* t = lv_btn_create(parent);
     lv_obj_remove_style_all(t);
-    lv_obj_set_size(t, 42, 46);
+    lv_obj_set_size(t, w, h);
     lv_obj_set_style_radius(t, 12, 0);
     lv_obj_set_style_bg_color(t, CARD(), 0);
     lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(t, 1, 0);
     lv_obj_set_style_border_color(t, lv_color_hex(0x3A3A3A), 0);
-
-    lv_obj_t* ic = lv_label_create(t);
-    lv_label_set_text(ic, symbol);
-    lv_obj_set_style_text_color(ic, SILVER(), 0);
-    lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 6);
-
-    lv_obj_t* cap = lv_label_create(t);
-    lv_label_set_text(cap, caption);
-    lv_obj_set_style_text_font(cap, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_color(cap, MID(), 0);
-    lv_obj_align(cap, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_obj_set_style_pad_all(t, 0, 0);
+    /* glyph (child 0) and caption (child 1) are attached by the caller */
     return t;
 }
 
@@ -186,13 +178,13 @@ void appHeader(lv_obj_t* scr, const char* title) {
 lv_obj_t* backBtn(lv_obj_t* scr, lv_event_cb_t cb) {
     lv_obj_t* b = lv_btn_create(scr);
     lv_obj_remove_style_all(b);
-    lv_obj_set_size(b, 28, 22);
+    lv_obj_set_size(b, 36, 28);   /* comfortable finger target */
     lv_obj_set_style_radius(b, 8, 0);
     lv_obj_set_style_bg_color(b, CARD(), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_set_style_border_color(b, INK(), 0);
-    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 6, 26);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 6, 25);
     lv_obj_t* l = lv_label_create(b);
     lv_label_set_text(l, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_color(l, WHITE(), 0);
@@ -316,10 +308,37 @@ static void drawRhythm(Gfx& g, uint16_t c) {
     g.thickLine(32, 32, 44, 23, 1, c);
 }
 
+static void drawFx(Gfx& g, uint16_t c) {
+    /* amp head: chrome chassis, knobs, power LED */
+    g.fillRounded(12, 20, 52, 38, 5, c);
+    g.fillCircle(21, 28, 4, gfx::lv565(0x0A0A0A));
+    g.fillCircle(21, 28, 2, c);
+    g.fillCircle(33, 28, 4, gfx::lv565(0x0A0A0A));
+    g.fillCircle(33, 28, 2, c);
+    g.fillCircle(45, 28, 3, gfx::lv565(0x0A0A0A));
+    g.fillRect(16, 33, 48, 34, gfx::lv565(0x0A0A0A));
+    /* speaker cabinet below */
+    g.fillRounded(14, 42, 50, 56, 4, c);
+    g.fillCircle(32, 49, 6, gfx::lv565(0x0A0A0A));
+    g.fillCircle(32, 49, 3, c);
+}
+
+static void drawSetlist(Gfx& g, uint16_t c) {
+    /* three song rows + a playing note marker */
+    for (int i = 0; i < 3; i++) {
+        int y = 22 + i * 13;
+        g.fillCircle(18, y, 3, i == 1 ? c : gfx::lv565(0x0A0A0A));
+        g.fillRect(26, y - 1, 50, y + 1, i == 1 ? c : gfx::lv565(0x505050));
+    }
+    g.fillEllipse(40, 35, 6, 4, c);
+    g.fillRect(45, 22, 47, 34, c);
+}
+
 typedef void (*GlyphFn)(Gfx&, uint16_t);
 static GlyphFn GLYPHS[ICON_COUNT] = {
     drawArcade, drawMusic, drawKillswitch, drawLed,
-    drawTuner, drawSettings, drawAvatar, drawRunner, drawRhythm
+    drawTuner, drawSettings, drawAvatar, drawRunner, drawRhythm, drawFx,
+    drawSetlist
 };
 
 bool renderIcons() {
@@ -354,6 +373,9 @@ bool renderIcons() {
 }
 
 const lv_img_dsc_t* icon(IconId id) {
+    /* SVG-rasterized icons first, procedural chrome tiles as fallback */
+    const lv_img_dsc_t* m = icon_manager::appIcon((uint8_t)id);
+    if (m) return m;
     if (!g_ready || id >= ICON_COUNT) return nullptr;
     return &g_dsc[id];
 }

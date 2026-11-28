@@ -779,7 +779,7 @@ void avatar_close() {
     led.setEmotion(LED_EMO_NONE);
     arcade::freeCanvas(&buf_);
     g.buf = nullptr;
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     canvas_ = nullptr;
     ui::setClickHandler(nullptr);
 }

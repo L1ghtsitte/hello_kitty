@@ -15,6 +15,10 @@
 #include "led_fx.h"
 #include "battery_monitor.h"
 #include "wireless_manager.h"
+#include "espnow_audio.h"
+#include "guitar_fx.h"
+#include "ble_controller.h"
+#include "ota_updater.h"
 #include "records.h"
 #include "i18n.h"
 #include "plugin_manager.h"
@@ -72,10 +76,27 @@ void setup() {
     wireless.begin();
     ui::bootStage("WIRELESS", 96, 400);
 
+    /* restore the wireless monitor if it was active before reboot */
+    if (cfg.espnowEnabled) {
+        espnow.begin();
+        if (!espnow.enable()) {
+            storage.log("espnow auto-enable: receiver not paired, pairing started");
+        }
+    }
+
+    /* Amp & FX processor */
+    fx.begin();
+    if (cfg.fxOn && !cfg.fxBypass) {
+        fx.enable();
+    }
+
     /* orbital ring spins up, then the desktop slides in; the LVGL loop
        must not be pumped from two tasks at once, so the UI task starts
        only after the boot animation hands over */
     ui::bootFinish();
+
+    /* the setup survived: validate the OTA image (rollback guard) */
+    ota::markValid();
 
     if (xTaskCreatePinnedToCore(taskUI, "lvgl-ui", TASK_STACK_UI, nullptr,
                                 3, nullptr, 0) != pdPASS) {
@@ -86,6 +107,7 @@ void setup() {
 
 void loop() {
     wireless.loop();
+    bleCtrl.poll();          /* BLE MIDI/HID control surface */
     storage.healthCheck();   /* SD hot-swap watchdog */
     vTaskDelay(pdMS_TO_TICKS(20));
 }

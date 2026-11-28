@@ -1,8 +1,17 @@
 #include "wireless_manager.h"
 #include "storage_manager.h"
 #include "config.h"
+#include "ble_controller.h"
+#include "ota_updater.h"
+#include "audio_engine.h"
+#include "controls.h"
+#include "led_fx.h"
+#include "battery_monitor.h"
+#include "espnow_audio.h"
+#include "ui_desktop.h"
 #include <ArduinoOTA.h>
 #include <Update.h>
+#include <ArduinoJson.h>
 #include <vector>
 
 WirelessManager wireless;
@@ -44,42 +53,15 @@ void WirelessManager::setWiFiMode(uint8_t mode) {
     }
 }
 
-void WirelessManager::startBLE() {
-    if (bleEnabled_) return;
-    NimBLEDevice::init("Gutaria MIDI");
-    NimBLEServer* bleServer = NimBLEDevice::createServer();
-    bleServer->setCallbacks(nullptr);
-    NimBLEService* svc = bleServer->createService(BLE_UUID_APP_SVC);
-    appChar_ = svc->createCharacteristic(BLE_UUID_APP_CH,
-        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY);
-    NimBLEService* midi = bleServer->createService(BLE_UUID_MIDI_SVC);
-    midiChar_ = midi->createCharacteristic(BLE_UUID_MIDI_CH,
-        NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ);
-    svc->start(); midi->start();
-    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-    adv->addServiceUUID(BLE_UUID_APP_SVC);
-    adv->addServiceUUID(BLE_UUID_MIDI_SVC);
-    adv->setName("Gutaria");
-    adv->start();
-    bleEnabled_ = true;
-}
-
-void WirelessManager::stopBLE() {
-    if (!bleEnabled_) return;
-    NimBLEDevice::deinit(true);
-    midiChar_ = nullptr; appChar_ = nullptr;
-    bleEnabled_ = false;
-}
-
 void WirelessManager::setBLE(bool enabled) {
-    enabled ? startBLE() : stopBLE();
+    bleCtrl.setBLE(enabled);
+    bleEnabled_ = bleCtrl.bleEnabled();
 }
 
 void WirelessManager::sendBleMidi(uint8_t status, uint8_t data1, uint8_t data2) {
-    if (!bleEnabled_ || !midiChar_) return;
-    uint8_t packet[5] = {0x80, 0x80, status, data1, data2};
-    midiChar_->setValue(packet, sizeof(packet));
-    midiChar_->notify();
+    if (status == 0x90) bleCtrl.sendNoteOn(data1, data2);
+    else if (status == 0x80) bleCtrl.sendNoteOff(data1);
+    else bleCtrl.sendCC(data1, data2);
 }
 
 void WirelessManager::handleRoot() {
@@ -144,7 +126,7 @@ void WirelessManager::handleNotFound() {
 
 void WirelessManager::uploadHandler() {
     if (!wmInstance) return;
-    HTTPUpload& up = wmInstance->server_.upload();
+    HTTPUpload& up = wmInstance->httpServer().upload();
     if (up.status == UPLOAD_FILE_START) {
         String dir = wmInstance->server_.arg("dir");
         if (dir.length() == 0) dir = String(DIR_MUSIC);
@@ -171,13 +153,173 @@ void WirelessManager::uploadHandler() {
     }
 }
 
+String WirelessManager::stateJson() const {
+    SysConfig c = storage.getConfig();
+    String j;
+    j.reserve(384);
+    j = "{\"bat\":" + String(battery.percent()) +
+        ",\"mv\":" + String((int)(battery.volts() * 1000)) +
+        ",\"eco\":" + String(battery.eco() ? 1 : 0) +
+        ",\"playing\":" + String(audio.musicPlaying() ? 1 : 0) +
+        ",\"pos\":" + String(audio.musicPosMs()) +
+        ",\"len\":" + String(audio.musicLenMs()) +
+        ",\"master\":" + String(c.masterVol, 2) +
+        ",\"bright\":" + String(c.brightness) +
+        ",\"bpm\":" + String(c.strobeBpm) +
+        ",\"ledMode\":" + String(c.ledMode) +
+        ",\"ledBright\":" + String(c.ledBrightness) +
+        ",\"latch\":" + String(controls.killLatched() ? 1 : 0) +
+        ",\"strobe\":" + String(ui::strobeRunning() ? 1 : 0) +
+        ",\"espnow\":" + String(espnow.enabled() ? 1 : 0) +
+        ",\"sd\":" + String(storage.isSD() ? 1 : 0) +
+        ",\"title\":\"" + audio.musicTitle() + "\"}";
+    return j;
+}
+
+void WirelessManager::wsEvent(uint8_t num, int type, uint8_t* payload, size_t len) {
+    if (type != WStype_TEXT) return;
+    JsonDocument doc;
+    if (deserializeJson(doc, payload, len)) return;
+
+    if (!doc["vol"].isNull()) {
+        float m = doc["vol"];
+        if (m < 0) m = 0;
+        if (m > 1) m = 1;
+        SysConfig c = storage.getConfig();
+        c.masterVol = m;
+        audio.setVolumes(m, c.musicVol, c.sfxVol, c.synthVol);
+        storage.updateConfig(c);
+    }
+    if (!doc["bright"].isNull()) {
+        ui::requestBrightness(doc["bright"] | 200);
+    }
+    if (!doc["bpm"].isNull()) {
+        SysConfig c = storage.getConfig();
+        c.strobeBpm = doc["bpm"] | 140;
+        storage.updateConfig(c);
+    }
+    if (!doc["ks"].isNull()) {
+        const char* ks = doc["ks"] | "";
+        if (!strcmp(ks, "mute")) controls.setLatch(true);
+        else if (!strcmp(ks, "live")) { controls.setLatch(false); ui::requestStrobe(false); }
+        else if (!strcmp(ks, "strobe")) { controls.setLatch(false); ui::requestStrobe(true); }
+    }
+    if (!doc["strobe"].isNull()) {
+        ui::requestStrobe(doc["strobe"] | 0);
+    }
+    if (!doc["ledMode"].isNull()) {
+        SysConfig c = storage.getConfig();
+        c.ledMode = doc["ledMode"] | 1;
+        led.setMode(c.ledMode % 7);
+        storage.updateConfig(c);
+    }
+    if (!doc["ledBright"].isNull()) {
+        SysConfig c = storage.getConfig();
+        c.ledBrightness = doc["ledBright"] | 80;
+        led.applyConfig();
+        storage.updateConfig(c);
+    }
+    if (!doc["espnow"].isNull()) {
+        espnow.toggle(doc["espnow"] | 0);
+        SysConfig c = storage.getConfig();
+        c.espnowEnabled = espnow.enabled();
+        storage.updateConfig(c);
+    }
+}
+
+void WirelessManager::wsEventStatic(uint8_t num, int type, uint8_t* payload, size_t len) {
+    if (wmInstance) wmInstance->wsEvent(num, type, payload, len);
+}
+
+void WirelessManager::wsBroadcastState() {
+    String st = stateJson();
+    ws_.broadcastTXT(st);
+}
+
+/* REST fallback for clients without WebSocket: same command pipeline */
+static void handleCmd() {
+    if (!wmInstance) return;
+    if (!wmInstance->httpServer().hasArg("plain")) {
+        wmInstance->httpServer().send(400, "application/json", "{}");
+        return;
+    }
+    String body = wmInstance->httpServer().arg("plain");
+    wmInstance->wsEvent(0, WStype_TEXT, (uint8_t*)body.c_str(), body.length());
+    String st = wmInstance->stateJson();
+    wmInstance->httpServer().send(200, "application/json", st);
+}
+
+static void handleSetlistGet() {
+    if (!wmInstance) return;
+    String data;
+    if (!storage.readFileToString(storage.path("/system/setlist.json"), data))
+        data = "{\"songs\":[]}";
+    wmInstance->httpServer().send(200, "application/json", data);
+}
+
+static void handleSetlistPost() {
+    if (!wmInstance) return;
+    if (!wmInstance->httpServer().hasArg("plain")) {
+        wmInstance->httpServer().send(400, "text/plain", "missing body");
+        return;
+    }
+    String body = wmInstance->httpServer().arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body) || !doc["songs"].is<JsonArray>()) {
+        wmInstance->httpServer().send(400, "text/plain", "bad json");
+        return;
+    }
+    storage.writeStringToFile(storage.path("/system/setlist.json"), body);
+    storage.log("setlist updated via web");
+    wmInstance->httpServer().send(200, "text/plain", "saved");
+}
+
+/* firmware.bin streaming into the second OTA partition */
+static void fwUploadHandler() {
+    HTTPUpload& up = wmInstance->httpServer().upload();
+    if (up.status == UPLOAD_FILE_START) {
+        storage.log(String("OTA upload: ") + up.filename);
+        ota::beginChunk();
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        ota::writeChunk(up.buf, up.currentSize);
+    } else if (up.status == UPLOAD_FILE_END) {
+        ota::endUpload();
+    }
+}
+
+static void handleFirmwarePost() {
+    if (ota::readyToReboot()) {
+        String r = "{\"ok\":true,\"bytes\":" + String(ota::writtenBytes()) + "}";
+        wmInstance->httpServer().send(200, "application/json", r);
+        storage.log("OTA reboot");
+        delay(600);
+        ESP.restart();
+    } else {
+        String r = "{\"ok\":false,\"err\":\"flash failed\"}";
+        wmInstance->httpServer().send(500, "application/json", r);
+    }
+}
+
+static void handleState() {
+    if (!wmInstance) return;
+    String st = wmInstance->stateJson();
+    wmInstance->httpServer().send(200, "application/json", st);
+}
+
 void WirelessManager::setupRoutes() {
     server_.on("/", HTTP_GET, handleRoot);
     server_.on("/api/status", HTTP_GET, handleStatus);
+    server_.on("/api/state", HTTP_GET, handleState);
+    server_.on("/api/cmd", HTTP_POST, handleCmd);
+    httpServer().on("/api/firmware", HTTP_POST, handleFirmwarePost, fwUploadHandler);
+    server_.on("/api/setlist", HTTP_GET, handleSetlistGet);
+    server_.on("/api/setlist", HTTP_POST, handleSetlistPost);
     server_.on("/api/files", HTTP_GET, handleFiles);
     server_.on("/api/delete", HTTP_POST, handleDelete);
     server_.on("/upload", HTTP_POST, []() {}, uploadHandler);
     server_.onNotFound(handleNotFound);
+    ws_.begin();
+    ws_.onEvent(wsEventStatic);
 }
 
 bool WirelessManager::begin() {
@@ -195,13 +337,21 @@ bool WirelessManager::begin() {
     ArduinoOTA.setHostname("gutaria");
     ArduinoOTA.setPassword("gutaria");
     ArduinoOTA.begin();
-    if (c.btEnabled) startBLE();
+    bleCtrl.begin();                 /* starts NimBLE per config role */
+    bleEnabled_ = c.btEnabled;
     return true;
 }
 
 void WirelessManager::loop() {
     if (mode_ == 1 && !connected_ && WiFi.status() == WL_CONNECTED) connected_ = true;
     if (mode_ == 1 && connected_ && WiFi.status() != WL_CONNECTED) connected_ = false;
-    if (mode_ != 2) server_.handleClient();
+    if (mode_ != 2) {
+        server_.handleClient();
+        ws_.loop();
+        if (millis() - lastWsBroadcast_ > 500) {
+            lastWsBroadcast_ = millis();
+            wsBroadcastState();
+        }
+    }
     ArduinoOTA.handle();
 }

@@ -28,6 +28,8 @@ enum AppId : uint8_t {
     APP_KILLSWITCH,
     APP_LEDSTUDIO,
     APP_TUNER,
+    APP_FX,
+    APP_SETLIST,
     APP_SETTINGS,
     APP_COUNT
 };
@@ -41,6 +43,7 @@ void bootFinish();             /* build desktop, load it, start timers */
 void showDesktop();
 void openApp(AppId id);
 void closeApp();
+void closeAppById(AppId id);    /* close a specific app by its id */
 AppId currentApp();
 
 /* Top-of-screen chrome, shared by all apps */
@@ -67,6 +70,19 @@ bool shadeOpen();
 
 /* Called from the input readers and long jobs to keep the screen awake */
 void notifyInput();
+
+/* Lock screen control */
+void setLockScreen(bool on);
+bool lockScreenActive();
+
+/* Thread-safe requests from non-UI tasks (web server, WS handlers):
+   applied inside the UI fast timer on Core 0 */
+void requestStrobe(bool on);
+void requestBrightness(int v);
+
+/* Deferred screen deletion: safe against lv_scr_load_anim which keeps
+   referencing the previous screen for ~220 ms after the switch. */
+void deleteScreenSoon(lv_obj_t*& scr);
 
 /* Raw touch probe used by the input device driver */
 bool touchReadRaw(int16_t& x, int16_t& y, bool& pressed);

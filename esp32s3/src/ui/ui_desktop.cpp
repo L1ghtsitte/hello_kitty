@@ -4,6 +4,10 @@
 #include "ui_shade.h"
 #include "ui_launcher.h"
 #include "boot_splash.h"
+#include "boot_wizard.h"
+#include "ota_updater.h"
+#include "icon_manager.h"
+#include "ui_lockscreen.h"
 #include "gfx.h"
 #include "storage_manager.h"
 #include "guitar_dsp.h"
@@ -46,6 +50,9 @@ static int strobeLastStep_ = -1;
 static uint32_t strobePulseUntil_ = 0;
 
 /* misc */
+static lv_obj_t* otaOv_ = nullptr;
+static lv_obj_t* otaBar_ = nullptr;
+static lv_obj_t* otaLbl_ = nullptr;
 static lv_obj_t* toastObj_ = nullptr;
 static lv_timer_t* toastTimer_ = nullptr;
 static lv_timer_t* fastTimer_ = nullptr;
@@ -54,11 +61,14 @@ static bool lowWarned_ = false;
 static bool booted_ = false;
 static bool dnd_ = false;
 static bool sleeping_ = false;
+static bool lockOn_ = false;
 static bool ecoApplied_ = false;
 static uint32_t lastInputMs_ = 0;
 static uint32_t lastEncClickMs_ = 0;
 static bool encClickPending_ = false;
 static void (*appClickHandler_)() = nullptr;
+static std::atomic<int> pendStrobe_{-1};
+static std::atomic<int> pendBright_{-1};
 
 /* ================================================================== */
 /* Display flush                                                       */
@@ -158,13 +168,22 @@ void notifyInput() {
     }
 }
 
+void setLockScreen(bool on) {
+    lockOn_ = on;
+    if (on) lockscreen::show();
+    else lockscreen::hide();
+}
+
+bool lockScreenActive() { return lockOn_ && lockscreen::active(); }
+
 static void sleepCheck() {
-    if (sleeping_) return;
+    if (sleeping_ || lockOn_) return;
     SysConfig c = storage.getConfig();
     if (c.sleepTimeoutSec == 0) return;
     if (millis() - lastInputMs_ < (uint32_t)c.sleepTimeoutSec * 1000) return;
     sleeping_ = true;
-    ledcWrite(TFT_BL_PWM_CH, 0);
+    lockOn_ = true;
+    lockscreen::show();
 }
 
 /* ================================================================== */
@@ -234,6 +253,12 @@ bool shadeOpen() { return shade::isOpen(); }
 /* Toast                                                               */
 /* ================================================================== */
 void toast(const char* msg, uint32_t ms) {
+    /* Dynamic Chrome Pill replaces the old toast for all shell notifications */
+    const lv_img_dsc_t* ic = icon_manager::sysIcon(icon_manager::SYS_CACHE);
+    statusbar::showPill(msg, ic, ms);
+    /* legacy toast object retained as a hidden fallback (removed after the pill) */
+    if (!toastObj_) return;   /* skip legacy path */
+#if 0
     if (!toastObj_) {
         toastObj_ = lv_obj_create(lv_layer_top());
         lv_obj_remove_style_all(toastObj_);
@@ -257,6 +282,7 @@ void toast(const char* msg, uint32_t ms) {
     lv_timer_set_period(toastTimer_, ms);
     lv_timer_reset(toastTimer_);
     lv_timer_resume(toastTimer_);
+#endif
 }
 
 static void toast_timer_cb(lv_timer_t*) {
@@ -269,13 +295,14 @@ static void toast_timer_cb(lv_timer_t*) {
 static void pill_cb(lv_event_t* e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     if (shadeOpen()) { shade::toggle(); return; }
-    if (curApp_ != APP_NONE) closeApp();
+    if (curApp_ != APP_NONE) { closeApp(); showDesktop(); return; }
+    setLockScreen(true);   /* on the desktop: tap pill = lock */
 }
 
 static void buildPill() {
     pill_ = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(pill_);
-    lv_obj_set_size(pill_, 120, 16);
+    lv_obj_set_size(pill_, 160, 20);
     lv_obj_align(pill_, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_flag(pill_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(pill_, LV_OBJ_FLAG_SCROLLABLE);
@@ -316,6 +343,15 @@ void closeApp() {
     a.close();
     curApp_ = APP_NONE;
     appClickHandler_ = nullptr;
+    /* always land on the desktop so there is a valid active screen
+       for the next loadScreen() or showDesktop() */
+    launcher::show();
+    lv_indev_set_group(encIndev_, launcher::group());
+}
+
+void closeAppById(AppId id) {
+    if (id <= APP_NONE || id >= APP_COUNT) return;
+    launcher::app(id - 1).close();
 }
 
 void showDesktop() {
@@ -339,8 +375,71 @@ lv_obj_t* newScreenWithBar() {
 /* ================================================================== */
 /* Timers                                                              */
 /* ================================================================== */
+static void otaOverlayTick() {
+    bool active = ota::inProgress();
+    bool done = ota::readyToReboot();
+    if (!active && !done) {
+        if (otaOv_ && lv_obj_is_valid(otaOv_)) lv_obj_add_flag(otaOv_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (!otaOv_ || !lv_obj_is_valid(otaOv_)) {
+        otaOv_ = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(otaOv_);
+        lv_obj_set_size(otaOv_, TFT_HOR_RES, TFT_VER_RES);
+        lv_obj_set_style_bg_color(otaOv_, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(otaOv_, LV_OPA_90, 0);
+        lv_obj_t* t = lv_label_create(otaOv_);
+        lv_label_set_text(t, "FIRMWARE UPDATE");
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(t, WHITE(), 0);
+        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 90);
+        lv_obj_t* w = lv_label_create(otaOv_);
+        lv_label_set_text(w, "DO NOT POWER OFF");
+        lv_obj_set_style_text_color(w, SILVER_DIM(), 0);
+        lv_obj_align(w, LV_ALIGN_BOTTOM_MID, 0, -70);
+        otaBar_ = lv_bar_create(otaOv_);
+        lv_obj_set_size(otaBar_, 200, 14);
+        lv_obj_align(otaBar_, LV_ALIGN_CENTER, 0, 0);
+        lv_bar_set_range(otaBar_, 0, 100);
+        lv_obj_set_style_bg_color(otaBar_, CARD_HI(), 0);
+        lv_obj_set_style_bg_opa(otaBar_, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(otaBar_, WHITE(), LV_PART_INDICATOR);
+        otaLbl_ = lv_label_create(otaOv_);
+        lv_obj_set_style_text_font(otaLbl_, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(otaLbl_, SILVER(), 0);
+        lv_obj_align(otaLbl_, LV_ALIGN_CENTER, 0, 30);
+    }
+    lv_obj_clear_flag(otaOv_, LV_OBJ_FLAG_HIDDEN);
+    lv_bar_set_value(otaBar_, done ? 100 : ota::progressPct(), LV_ANIM_OFF);
+    lv_label_set_text_fmt(otaLbl_, "%u KB", (unsigned)(ota::writtenBytes() / 1024));
+}
+
 static void fast_timer_cb(lv_timer_t*) {
     strobeTick();
+    otaOverlayTick();
+    if (lockOn_) {
+        lockscreen::tick();
+        /* encoder click unlocks */
+        if (controls.encoderClick()) {
+            setLockScreen(false);
+            sleeping_ = false;
+            SysConfig c = storage.getConfig();
+            ledcWrite(TFT_BL_PWM_CH, c.brightness);
+            return;
+        }
+        return;   /* shade/apps don't run behind the lock screen */
+    }
+
+    /* deferred commands from non-UI tasks (web studio) */
+    int ps = pendStrobe_.exchange(-1);
+    if (ps >= 0) setStrobe(ps == 1);
+    int pb = pendBright_.exchange(-1);
+    if (pb >= 0) {
+        setBrightness((uint8_t)pb);
+        SysConfig c = storage.getConfig();
+        c.brightness = (uint8_t)pb;
+        storage.updateConfig(c);
+    }
 
     /* encoder click routing: double click -> shade, single -> app handler;
        while Scene mode is active a single click unlocks instead */
@@ -381,6 +480,7 @@ static void fast_timer_cb(lv_timer_t*) {
 }
 
 static void slow_timer_cb(lv_timer_t*) {
+    if (lockOn_) { sleepCheck(); return; }
     statusbar::refresh();
     shade::refresh();
     launcher::refreshLive();
@@ -430,6 +530,31 @@ void applyRotation() {
     lv_disp_drv_update(disp_, &dispDrv_);
     tft.setRotation(0);
 }
+
+static lv_obj_t* delPending_ = nullptr;
+static lv_timer_t* delTimer_ = nullptr;
+static void delTimerCb(lv_timer_t*) {
+    if (delPending_ && lv_obj_is_valid(delPending_)) lv_obj_del(delPending_);
+    delPending_ = nullptr;
+    if (delTimer_) { lv_timer_del(delTimer_); delTimer_ = nullptr; }
+}
+
+void deleteScreenSoon(lv_obj_t*& scr) {
+    if (!scr) return;
+    /* flush the previous pending delete immediately (it is guaranteed
+       not to be the active screen by then) */
+    if (delTimer_) {
+        if (delPending_ && lv_obj_is_valid(delPending_)) lv_obj_del(delPending_);
+        lv_timer_del(delTimer_);
+        delTimer_ = nullptr;
+    }
+    delPending_ = scr;
+    scr = nullptr;
+    delTimer_ = lv_timer_create(delTimerCb, 260, NULL);   /* after the 220 ms anim */
+}
+
+void requestStrobe(bool on) { pendStrobe_.store(on ? 1 : 0); }
+void requestBrightness(int v) { pendBright_.store(v); }
 
 void pump(uint32_t ms) {
     uint32_t start = millis();
@@ -509,13 +634,15 @@ bool begin() {
     esp_timer_create(&tickArgs, &tickH);
     esp_timer_start_periodic(tickH, 1000);
 
-    /* chrome icon atlas */
+    /* SVG icon set: deploy -> PSRAM cache (+ procedural fallback) */
+    icon_manager::init();
     chrome::renderIcons();
 
-    /* SD hot-swap notifications */
+    /* SD hot-swap notifications + icon migration */
     storage.setOnSdChange([](bool present) {
         ui::toast(present ? "SD CARD MOUNTED" : "SD LOST -> LITTLEFS", 3000);
         storage.log(present ? "ui: SD mounted" : "ui: SD lost, LittleFS active");
+        icon_manager::onSdChanged(present);
     });
 
     /* boot splash first */
@@ -566,10 +693,16 @@ void bootFinish() {
     if (pill_ && lv_obj_is_valid(pill_)) lv_obj_clear_flag(pill_, LV_OBJ_FLAG_HIDDEN);
     statusbar::refresh();
 
+    records.begin();
+
+    /* first boot: calibration wizard instead of the desktop */
+    if (wizard::needed()) {
+        wizard::start();
+    }
+
     if (!storage.isSD()) {
         toast("No SD card: LittleFS fallback", 3200);
     }
-    records.begin();
 }
 
 }  // namespace ui

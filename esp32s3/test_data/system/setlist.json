@@ -1,0 +1,36 @@
+{
+  "songs": [
+    {
+      "name": "MACHINE HEAD",
+      "tuning": 1,
+      "bpm": 124,
+      "ledMode": 3,
+      "ledBright": 110,
+      "track": "/music/01_Baritone_Djent_130BPM.wav"
+    },
+    {
+      "name": "CITY OF BLINDING LIGHTS",
+      "tuning": 0,
+      "bpm": 132,
+      "ledMode": 4,
+      "ledBright": 90,
+      "track": "/music/02_Cyber_Chrome_Synth_115BPM.wav"
+    },
+    {
+      "name": "BREAKDOWN MACHINE",
+      "tuning": 3,
+      "bpm": 140,
+      "ledMode": 5,
+      "ledBright": 130,
+      "track": "/music/03_Metal_Breakdown_140BPM.wav"
+    },
+    {
+      "name": "ACOUSTIC BREAK",
+      "tuning": 2,
+      "bpm": 90,
+      "ledMode": 6,
+      "ledBright": 55,
+      "track": ""
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "presets": [
+    {
+      "name": "Clean Chrome",
+      "gain": 0.15,
+      "tone": 0.7,
+      "delayMix": 0.25,
+      "delayTime": 350,
+      "delayFb": 0.3,
+      "master": 0.8
+    },
+    {
+      "name": "Crunch",
+      "gain": 0.45,
+      "tone": 0.55,
+      "delayMix": 0.15,
+      "delayTime": 220,
+      "delayFb": 0.25,
+      "master": 0.8
+    },
+    {
+      "name": "Baritone Chug",
+      "gain": 0.8,
+      "tone": 0.35,
+      "delayMix": 0.08,
+      "delayTime": 180,
+      "delayFb": 0.2,
+      "master": 0.85
+    },
+    {
+      "name": "Lead Solo",
+      "gain": 0.7,
+      "tone": 0.85,
+      "delayMix": 0.4,
+      "delayTime": 450,
+      "delayFb": 0.45,
+      "master": 0.9
+    }
+  ]
+}

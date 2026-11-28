@@ -28,4 +28,10 @@ void batteryDelta(int pct);
 /* wireless quick toggles */
 void bleToggle();
 
+/* ESP-NOW monitor stub (sim: state only, no radio) */
+void espnowToggle(bool on);
+
+/* GuitarFx stub (sim: state only, no DSP) */
+void fxSetBypass(bool b);
+
 }  // namespace sim

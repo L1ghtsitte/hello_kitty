@@ -103,7 +103,8 @@ void app_player_refresh_list() {
         lv_obj_add_event_cb(btn, list_item_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)idx);
         idx++;
     }
-    lv_label_set_text(lblPath_, curDir_.c_str());
+    if (lblPath_ && lv_obj_is_valid(lblPath_))
+        lv_label_set_text(lblPath_, curDir_.c_str());
 }
 
 static void btnPlay_cb(lv_event_t*) {
@@ -237,8 +238,8 @@ void app_player_open() {
     for (int i = 0; i < 6; i++) {
         lv_obj_t* b = lv_btn_create(scr_);
         lv_obj_remove_style_all(b);
-        lv_obj_set_size(b, 66, 28);
-        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 12 + (i % 3) * 72, 168 + (i / 3) * 32);
+        lv_obj_set_size(b, 68, 28);
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 12 + (i % 3) * 74, 168 + (i / 3) * 32);
         lv_obj_set_style_bg_color(b, chrome::CARD(), 0);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(b, 8, 0);
@@ -279,13 +280,13 @@ void app_player_open() {
     lv_label_set_text(lblTime_, "0:00 / 0:00");
     lv_obj_align(lblTime_, LV_ALIGN_TOP_LEFT, 12, 272);
 
-    /* transport on the time row, right side */
+    /* transport trio, mirrored around the screen axis */
     lv_obj_t* prev = chrome::roundBtn(scr_, 26, LV_SYMBOL_PREV, false, btnPrev_cb, nullptr);
-    lv_obj_align(prev, LV_ALIGN_TOP_LEFT, 148, 270);
+    lv_obj_align(prev, LV_ALIGN_TOP_MID, -44, 268);
     btnPlay_ = chrome::roundBtn(scr_, 30, LV_SYMBOL_PLAY, true, btnPlay_sync_cb, nullptr);
-    lv_obj_align(btnPlay_, LV_ALIGN_TOP_LEFT, 180, 268);
+    lv_obj_align(btnPlay_, LV_ALIGN_TOP_MID, 0, 266);
     lv_obj_t* next = chrome::roundBtn(scr_, 26, LV_SYMBOL_NEXT, false, btnNext_cb, nullptr);
-    lv_obj_align(next, LV_ALIGN_TOP_LEFT, 216, 270);
+    lv_obj_align(next, LV_ALIGN_TOP_MID, 44, 268);
 
     ui::loadScreen(scr_);
     tick_ = lv_timer_create(tick_cb, 100, NULL);
@@ -295,7 +296,7 @@ void app_player_open() {
 
 void app_player_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     list_ = nullptr;
     btnPlay_ = nullptr;
     seekDragging_ = false;

@@ -626,7 +626,7 @@ void runner_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
     arcade::freeCanvas(&buf_);
     g.buf = nullptr;
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     canvas_ = nullptr;
     rs_ = RS_READY;
     ui::setClickHandler(nullptr);

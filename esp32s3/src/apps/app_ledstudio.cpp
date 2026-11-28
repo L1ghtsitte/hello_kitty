@@ -190,7 +190,7 @@ void app_ledstudio_open() {
 
 void app_ledstudio_close() {
     if (tick_) { lv_timer_del(tick_); tick_ = nullptr; }
-    if (scr_) { lv_obj_del(scr_); scr_ = nullptr; }
+    ui::deleteScreenSoon(scr_);
     ddMode_ = slBright_ = slCount_ = lblInfo_ = nullptr;
     for (int i = 0; i < 8; i++) preview_[i] = nullptr;
 }

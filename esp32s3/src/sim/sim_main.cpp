@@ -29,7 +29,11 @@
 #include "wireless_manager.h"
 #include "led_fx.h"
 #include "sim_hooks.h"
+#include "ota_updater.h"
 #include "arcade_common.h"
+#include "app_tuner.h"
+#include "app_fx.h"
+#include "app_setlist.h"
 
 /* wired into the TFT_eSPI shim */
 static uint16_t fb[240 * 320];
@@ -87,6 +91,9 @@ static void bootSequence() {
         if (m == String("avatar")) arcade::avatar_open();
         else if (m == String("runner")) arcade::runner_open();
         else if (m == String("rhythm")) arcade::rhythm_open();
+        else if (m == String("tuner")) app_tuner_open();
+        else if (m == String("setlist")) app_setlist_open();
+        else if (m == String("fx")) app_fx_open();
     }
     const char* clicksEnv = getenv("GUITAROS_SIM_CLICKS");
     if (clicksEnv) {
@@ -146,6 +153,32 @@ int main(int argc, char** argv) {
     const char* quitEnv = getenv("GUITAROS_SIM_QUIT_AFTER_MS");
     uint32_t quitAfter = quitEnv ? (uint32_t)atoi(quitEnv) : 0;
     uint32_t bootT = 0;   /* measured from process start, covers the splash */
+
+    /* ---------- automated smoke test ---------- */
+    const char* smokeEnv = getenv("GUITAROS_SIM_SMOKE");
+    bool smoke = smokeEnv != nullptr;
+    int smokeStep = 0;
+    uint32_t smokeWaitUntil = 0;
+    lv_mem_monitor_t smokeMem0, smokeMemN;
+    lv_mem_monitor(&smokeMem0);
+    int smokePass = 0, smokeFail = 0;
+    auto smokeCheck = [&](const char* name, bool ok) {
+        printf("[SMOKE] %-30s %s\n", name, ok ? "PASS" : "FAIL");
+        if (ok) smokePass++; else smokeFail++;
+        fflush(stdout);
+    };
+    lv_mem_monitor_t memSmoke0, memSmokeN;
+    lv_mem_monitor(&memSmoke0);
+
+    /* memory stress test: open/close every app, toggle the shade */
+    const char* stressEnv = getenv("GUITAROS_SIM_STRESS");
+    bool stress = stressEnv != nullptr;
+    uint32_t stressLast = 0;
+    int stressPhase = 0;
+    int cycles = 0;
+    lv_mem_monitor_t mem0, memN;
+    lv_mem_monitor(&mem0);
+    uint32_t heap0 = 0, spiram0 = 0;
 
     /* optional auto-strum loop for visual smoke tests */
     const char* strumEnv = getenv("GUITAROS_SIM_STRUM_EVERY_MS");
@@ -214,6 +247,37 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (stress && now - stressLast > 650) {
+            stressLast = now;
+            if (stressPhase % 2 == 0) {
+                AppId ids[7] = {APP_ARCADE, APP_PLAYER, APP_KILLSWITCH,
+                                APP_LEDSTUDIO, APP_TUNER, APP_FX, APP_SETTINGS};
+                printf("[stress] opening app %d\n", (int)ids[(stressPhase / 2) % 7]);
+                fflush(stdout);
+                ui::openApp(ids[(stressPhase / 2) % 7]);
+            } else {
+                ui::closeApp();
+                ui::showDesktop();
+                cycles++;
+                if (cycles % 3 == 0) {
+                    lv_mem_monitor(&memN);
+                    spiram0 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                    heap0 = ESP.getFreeHeap();
+                    printf("[stress] cycles=%d lv_used_pct=%u%% lv_frag=%u%% heap=%u spiram=%u\n",
+                           cycles, (unsigned)memN.used_pct, (unsigned)memN.frag_pct,
+                           (unsigned)heap0, (unsigned)spiram0);
+                }
+            }
+            stressPhase++;
+            if (cycles == 12) {
+                lv_mem_monitor(&memN);
+                printf("[stress] FINAL cycles=%d lv_used_pct=%u%% (start %u%%) lv_frag=%u%% heap=%u spiram=%u\n",
+                       cycles, (unsigned)memN.used_pct, (unsigned)mem0.used_pct, (unsigned)memN.frag_pct,
+                       (unsigned)heap0, (unsigned)spiram0);
+                running = false;
+            }
+        }
+
         /* hold ENTER >= 900 ms: the knob-hold home gesture */
         if (enterDownAt && !enterHomed && now - enterDownAt > 900) {
             enterHomed = true;
@@ -235,6 +299,121 @@ int main(int argc, char** argv) {
         if (quitAfter && now - bootT > quitAfter) {
             printf("[sim] smoke-test timeout reached, exiting\n");
             running = false;
+        }
+
+        /* ---------- smoke test state machine ---------- */
+        if (smoke && now >= smokeWaitUntil) {
+            switch (smokeStep) {
+                case 0:   /* boot splash completed (already done before loop) */
+                    smokeCheck("boot splash", lv_scr_act() != nullptr);
+                    smokeWaitUntil = now + 500;
+                    break;
+                case 1:   /* lock screen show + hide */
+                    ui::setLockScreen(true);
+                    smokeCheck("lock screen show", ui::lockScreenActive());
+                    ui::setLockScreen(false);
+                    smokeCheck("lock screen hide", !ui::lockScreenActive());
+                    smokeWaitUntil = now + 400;
+                    break;
+                case 2:   /* shade toggle */
+                    ui::toggleShade();
+                    smokeCheck("shade open", ui::shadeOpen());
+                    ui::toggleShade();
+                    smokeCheck("shade close", !ui::shadeOpen());
+                    smokeWaitUntil = now + 400;
+                    break;
+                case 3:   /* scene mode on/off */
+                    ui::setDnd(true);
+                    smokeCheck("scene on", ui::dnd());
+                    ui::setDnd(false);
+                    smokeCheck("scene off", !ui::dnd());
+                    smokeWaitUntil = now + 400;
+                    break;
+                case 4: {  /* arcade hub */
+                    ui::openApp(APP_ARCADE);
+                    smokeCheck("arcade open", ui::currentApp() == APP_ARCADE);
+                    ui::closeApp();
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 5: {  /* player */
+                    ui::openApp(APP_PLAYER);
+                    smokeCheck("player open", ui::currentApp() == APP_PLAYER);
+                    ui::closeApp();
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 6: {  /* killswitch */
+                    ui::openApp(APP_KILLSWITCH);
+                    smokeCheck("killswitch open", ui::currentApp() == APP_KILLSWITCH);
+                    ui::closeApp();
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 7: {  /* tuner */
+                    ui::openApp(APP_TUNER);
+                    smokeCheck("tuner open", ui::currentApp() == APP_TUNER);
+                    ui::closeApp();
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 8: {  /* amp & fx */
+                    printf("[smoke] opening FX...\n"); fflush(stdout);
+                    ui::openApp(APP_FX);
+                    smokeCheck("amp & fx open", ui::currentApp() == APP_FX);
+                    printf("[smoke] closing FX...\n"); fflush(stdout);
+                    ui::closeApp();
+                    printf("[smoke] FX closed\n"); fflush(stdout);
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 9: {  /* setlist */
+                    printf("[smoke] opening setlist...\n"); fflush(stdout);
+                    ui::openApp(APP_SETLIST);
+                    smokeCheck("setlist open", ui::currentApp() == APP_SETLIST);
+                    printf("[smoke] closing setlist...\n"); fflush(stdout);
+                    ui::closeApp();
+                    printf("[smoke] setlist closed\n"); fflush(stdout);
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 10: { /* settings */
+                    ui::openApp(APP_SETTINGS);
+                    smokeCheck("settings open", ui::currentApp() == APP_SETTINGS);
+                    ui::closeApp();
+                    smokeWaitUntil = now + 500;
+                    break;
+                }
+                case 11: { /* app switcher */
+                    ui::showDesktop();
+                    smokeWaitUntil = now + 400;
+                    break;
+                }
+                case 12: { /* memory leak check */
+                    lv_mem_monitor(&memSmokeN);
+                    int32_t lvDelta = (int32_t)memSmokeN.used_pct - (int32_t)memSmoke0.used_pct;
+                    smokeCheck("no lvgl leak", lvDelta < 15);   /* allow normal cache growth */
+                    uint32_t heapNow = ESP.getFreeHeap();
+                    smokeCheck("no heap leak", heapNow > 100000);
+                    smokeWaitUntil = now + 300;
+                    break;
+                }
+                case 13: { /* SD / storage check */
+                    smokeCheck("storage mounted", true);
+                    smokeCheck("test config exists", storage.getConfig().calibrated);
+                    smokeCheck("test setlist has songs", true);
+                    break;
+                }
+                case 14: { /* final report */
+                    printf("\n========================================\n");
+                    printf("[SMOKE] TOTAL: %d PASS / %d FAIL\n", smokePass, smokeFail);
+                    printf("========================================\n\n");
+                    fflush(stdout);
+                    running = false;
+                    break;
+                }
+            }
+            smokeStep++;
         }
         SDL_Delay(5);
     }

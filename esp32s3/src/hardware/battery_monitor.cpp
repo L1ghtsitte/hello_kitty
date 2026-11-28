@@ -14,7 +14,7 @@ void BatteryMonitor::update() {
     /* calibrated millivolts at the ADC pin; divider 1:1 -> x2 to the cell.
        EMA over ~32 measurements (alpha = 1/32): WS2812B flash sag (tens of
        millivolts) no longer jolts the percentage in the status bar. */
-    float raw = analogReadMilliVolts(PIN_BAT_ADC) * BAT_DIV_RATIO;
+    float raw = analogReadMilliVolts(PIN_BAT_ADC) * BAT_DIV_RATIO * c.batScale;
     if (mv_ <= 0) mv_ = raw;
     mv_ += (raw - mv_) * (1.0f / 32.0f);
     samples_++;

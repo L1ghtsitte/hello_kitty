@@ -1,5 +1,6 @@
 #include "ui_statusbar.h"
 #include "ui_theme.h"
+#include "icon_manager.h"
 #include "ui_desktop.h"
 #include "storage_manager.h"
 #include "guitar_dsp.h"
@@ -11,6 +12,8 @@
 namespace statusbar {
 
 using namespace chrome;
+
+static const lv_opa_t MID_OPA_ = LV_OPA_40;
 
 static lv_obj_t* bar_ = nullptr;
 static lv_obj_t* barGuitar_ = nullptr;
@@ -92,22 +95,42 @@ lv_obj_t* build() {
     lv_obj_align(barCenter_, LV_ALIGN_CENTER, 0, 0);
 
     /* right: wifi / bt / sd / battery */
-    barWifi_ = lv_label_create(bar_);
-    lv_obj_set_style_text_font(barWifi_, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(barWifi_, MID(), 0);
-    lv_label_set_text(barWifi_, LV_SYMBOL_WIFI);
+    const lv_img_dsc_t* ic;
+
+    ic = icon_manager::sysIcon(icon_manager::SYS_WIFI);
+    if (ic) {
+        barWifi_ = lv_img_create(bar_);
+        lv_img_set_src(barWifi_, ic);
+    } else {
+        barWifi_ = lv_label_create(bar_);
+        lv_obj_set_style_text_font(barWifi_, &lv_font_montserrat_12, 0);
+        lv_label_set_text(barWifi_, LV_SYMBOL_WIFI);
+    }
+    lv_obj_set_style_img_opa(barWifi_, MID_OPA_, 0);
     lv_obj_align(barWifi_, LV_ALIGN_RIGHT_MID, -76, 0);
 
-    barBt_ = lv_label_create(bar_);
-    lv_obj_set_style_text_font(barBt_, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(barBt_, MID(), 0);
-    lv_label_set_text(barBt_, LV_SYMBOL_BLUETOOTH);
+    ic = icon_manager::sysIcon(icon_manager::SYS_BT);
+    if (ic) {
+        barBt_ = lv_img_create(bar_);
+        lv_img_set_src(barBt_, ic);
+    } else {
+        barBt_ = lv_label_create(bar_);
+        lv_obj_set_style_text_font(barBt_, &lv_font_montserrat_12, 0);
+        lv_label_set_text(barBt_, LV_SYMBOL_BLUETOOTH);
+    }
+    lv_obj_set_style_img_opa(barBt_, MID_OPA_, 0);
     lv_obj_align(barBt_, LV_ALIGN_RIGHT_MID, -58, 0);
 
-    barSd_ = lv_label_create(bar_);
-    lv_obj_set_style_text_font(barSd_, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_color(barSd_, MID(), 0);
-    lv_label_set_text(barSd_, "SD");
+    ic = icon_manager::sysIcon(icon_manager::SYS_SD);
+    if (ic) {
+        barSd_ = lv_img_create(bar_);
+        lv_img_set_src(barSd_, ic);
+    } else {
+        barSd_ = lv_label_create(bar_);
+        lv_obj_set_style_text_font(barSd_, &lv_font_montserrat_10, 0);
+        lv_label_set_text(barSd_, "SD");
+    }
+    lv_obj_set_style_img_opa(barSd_, MID_OPA_, 0);
     lv_obj_align(barSd_, LV_ALIGN_RIGHT_MID, -40, 0);
 
     /* battery icon: body + fill + cap */
@@ -147,6 +170,87 @@ lv_obj_t* build() {
     return bar_;
 }
 
+/* ---------------- Dynamic Chrome Pill ---------------- */
+static lv_obj_t* pill_ = nullptr;
+static lv_obj_t* pillIcon_ = nullptr;
+static lv_obj_t* pillText_ = nullptr;
+static lv_timer_t* pillTimer_ = nullptr;
+static int32_t pillAnimTarget_ = 0;
+
+static void pill_hide_cb(lv_timer_t* t) {
+    if (pill_ && lv_obj_is_valid(pill_)) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, pill_);
+        lv_anim_set_values(&a, lv_obj_get_y(pill_), -40);
+        lv_anim_set_time(&a, 280);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+        lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
+        lv_anim_start(&a);
+    }
+    lv_timer_del(t);
+}
+
+static lv_anim_t* pillAnimWrap(lv_obj_t* obj, int32_t yTo, uint32_t ms,
+                               lv_anim_path_cb_t path) {
+    static lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_values(&a, lv_obj_get_y(obj), yTo);
+    lv_anim_set_time(&a, ms);
+    lv_anim_set_path_cb(&a, path);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_start(&a);
+    return &a;
+}
+
+void showPill(const char* text, const lv_img_dsc_t* icon, uint32_t ms) {
+    if (!pill_ || !lv_obj_is_valid(pill_)) {
+        pill_ = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(pill_);
+        lv_obj_set_size(pill_, 216, 34);
+        lv_obj_set_pos(pill_, 12, -40);
+        lv_obj_set_style_bg_color(pill_, lv_color_hex(0x1A1A1A), 0);
+        lv_obj_set_style_bg_opa(pill_, LV_OPA_90, 0);
+        lv_obj_set_style_border_width(pill_, 1, 0);
+        lv_obj_set_style_border_color(pill_, lv_color_hex(0xE0E0E0), 0);
+        lv_obj_set_style_radius(pill_, 17, 0);
+        pillIcon_ = lv_img_create(pill_);
+        lv_obj_align(pillIcon_, LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_set_size(pillIcon_, 22, 22);
+        pillText_ = lv_label_create(pill_);
+        lv_obj_set_style_text_font(pillText_, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(pillText_, WHITE(), 0);
+        lv_obj_align(pillText_, LV_ALIGN_LEFT_MID, 40, 0);
+    }
+
+    if (pillText_ && lv_obj_is_valid(pillText_))
+        lv_label_set_text(pillText_, text);
+    if (pillIcon_ && lv_obj_is_valid(pillIcon_)) {
+        if (icon) {
+            lv_img_set_src(pillIcon_, icon);
+            lv_obj_set_size(pillIcon_, 22, 22);
+            lv_obj_clear_flag(pillIcon_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(pillIcon_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* slide down from behind the status bar, then slide back after ms */
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, pill_);
+    lv_anim_set_values(&a, lv_obj_get_y(pill_), 1);
+    lv_anim_set_time(&a, 300);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_start(&a);
+
+    if (pillTimer_) lv_timer_del(pillTimer_);
+    pillTimer_ = lv_timer_create(pill_hide_cb, ms, nullptr);
+    lv_timer_set_repeat_count(pillTimer_, 1);
+}
+
 void setVisible(bool v) {
     if (!bar_ || !lv_obj_is_valid(bar_)) return;
     if (v) lv_obj_clear_flag(bar_, LV_OBJ_FLAG_HIDDEN);
@@ -171,15 +275,10 @@ void refresh() {
     lv_obj_set_style_text_color(batPct_, battery.low() ? SILVER_DIM() : WHITE(), 0);
 
     uint8_t wmode = wireless.wifiMode();
-    if (wmode == 2) {
-        lv_obj_set_style_text_color(barWifi_, MID(), 0);
-    } else if (wireless.wifiConnected() || wmode == 0) {
-        lv_obj_set_style_text_color(barWifi_, WHITE(), 0);
-    } else {
-        lv_obj_set_style_text_color(barWifi_, SILVER_DIM(), 0);
-    }
-    lv_obj_set_style_text_color(barBt_, wireless.bleEnabled() ? WHITE() : MID(), 0);
-    lv_obj_set_style_text_color(barSd_, storage.isSD() ? WHITE() : MID(), 0);
+    bool wifiOn = wmode != 2 && (wireless.wifiConnected() || wmode == 0);
+    lv_obj_set_style_img_opa(barWifi_, wifiOn ? LV_OPA_COVER : LV_OPA_40, 0);
+    lv_obj_set_style_img_opa(barBt_, wireless.bleEnabled() ? LV_OPA_COVER : LV_OPA_40, 0);
+    lv_obj_set_style_img_opa(barSd_, storage.isSD() ? LV_OPA_COVER : LV_OPA_40, 0);
 
     /* killswitch: LIVE / MUTE / STROBE */
     const char* ks = "LIVE";

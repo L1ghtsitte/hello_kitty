@@ -1,11 +1,13 @@
 #include "ui_shade.h"
 #include "ui_theme.h"
+#include "icon_manager.h"
 #include "ui_desktop.h"
 #include "storage_manager.h"
 #include "audio_engine.h"
 #include "controls.h"
 #include "wireless_manager.h"
 #include "led_fx.h"
+#include "espnow_audio.h"
 
 namespace shade {
 
@@ -25,6 +27,7 @@ static lv_obj_t* dragStrip_ = nullptr;
 static lv_obj_t* dimCatch_ = nullptr;
 static lv_obj_t* shade_ = nullptr;
 static lv_obj_t* shadeToggles_[4] = {nullptr, nullptr, nullptr, nullptr};
+static lv_obj_t* extraToggles_[2] = {nullptr, nullptr};
 static lv_obj_t* shadeBright_ = nullptr;
 static lv_obj_t* shadeVol_ = nullptr;
 static lv_obj_t* shadeTrackLbl_ = nullptr;
@@ -224,13 +227,22 @@ void buildDragStrip() {
 /* ================================================================== */
 /* Quick toggles                                                       */
 /* ================================================================== */
-static void toggleSync(int idx, bool on) {
-    lv_obj_t* t = shadeToggles_[idx];
+static void toggleSyncObj(lv_obj_t* t, bool on) {
     if (!t || !lv_obj_is_valid(t)) return;
     lv_obj_set_style_bg_color(t, on ? WHITE() : CARD(), 0);
     lv_obj_set_style_border_color(t, on ? WHITE() : lv_color_hex(0x3A3A3A), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(t, 0), on ? lv_color_hex(0x0A0A0A) : SILVER(), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(t, 1), on ? lv_color_hex(0x0A0A0A) : MID(), 0);
+    lv_obj_t* glyph = lv_obj_get_child(t, 0);
+    if (glyph) {
+        lv_obj_set_style_img_opa(glyph, on ? LV_OPA_60 : LV_OPA_COVER, 0);
+        lv_obj_set_style_img_recolor(glyph, on ? lv_color_hex(0x0A0A0A) : lv_color_hex(0xC0C0C0), 0);
+    }
+    lv_obj_t* cap = lv_obj_get_child(t, 1);
+    if (cap)
+        lv_obj_set_style_text_color(cap, on ? lv_color_hex(0x0A0A0A) : MID(), 0);
+}
+
+static void toggleSync(int idx, bool on) {
+    toggleSyncObj(shadeToggles_[idx], on);
 }
 
 static uint8_t lastLedMode_ = 1;
@@ -270,6 +282,14 @@ static void toggle_cb(lv_event_t* e) {
         }
         case 3:
             ui::setDnd(!ui::dnd());
+            break;
+        case 4:
+            espnow.toggle(!espnow.enabled());
+            ui::toast(espnow.enabled() ? "WIRELESS MONITOR ON" : "WIRELESS MONITOR OFF", 1400);
+            break;
+        case 5:
+            espnow.startPairing();
+            ui::toast("PAIRING: WAIT FOR RECEIVER...", 2200);
             break;
     }
     refresh();
@@ -353,38 +373,59 @@ void buildAboveChrome() {
     lv_obj_set_style_text_letter_space(ttl, 2, 0);
     lv_obj_align(ttl, LV_ALIGN_TOP_LEFT, 12, 20);
 
-    /* 2x2 quick toggles */
-    static const char* sym[4] = {LV_SYMBOL_WIFI, LV_SYMBOL_BLUETOOTH,
-                                 LV_SYMBOL_TINT, LV_SYMBOL_EYE_OPEN};
-    static const char* cap[4] = {"Wi-Fi", "BLE", "LED", "Scene"};
-    for (int i = 0; i < 4; i++) {
-        shadeToggles_[i] = toggleTile(shade_, sym[i], cap[i]);
-        lv_obj_align(shadeToggles_[i], LV_ALIGN_TOP_LEFT,
-                     12 + (i % 2) * 108, 44 + (i / 2) * 48);
-        lv_obj_add_event_cb(shadeToggles_[i], toggle_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
+    /* 3x2 quick toggles: symmetric grid 12..228, SVG glyphs */
+    static const icon_manager::SystemIcon sys[6] = {
+        icon_manager::SYS_WIFI, icon_manager::SYS_BT, icon_manager::SYS_LED,
+        icon_manager::SYS_SCENE, icon_manager::SYS_RADIO, icon_manager::SYS_PAIR,
+    };
+    static const char* cap[6] = {"Wi-Fi", "BLE", "LED", "Scene", "Radio", "Pair"};
+    for (int i = 0; i < 6; i++) {
+        lv_obj_t* t = toggleTileGlyph(shade_, cap[i], 66, 48);
+        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 12 + (i % 3) * 75, 44 + (i / 3) * 54);
+        lv_obj_t* capLbl = lv_label_create(t);
+        lv_label_set_text(capLbl, cap[i]);
+        lv_obj_set_style_text_font(capLbl, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(capLbl, MID(), 0);
+        lv_obj_align(capLbl, LV_ALIGN_BOTTOM_MID, 0, -3);
+        lv_obj_t* glyph = lv_img_create(t);
+        const lv_img_dsc_t* src = icon_manager::sysIcon(sys[i]);
+        if (src) {
+            lv_img_set_src(glyph, src);
+            lv_obj_set_size(glyph, 22, 22);
+            lv_obj_align(glyph, LV_ALIGN_TOP_MID, 0, 3);
+        } else {
+            lv_obj_set_size(glyph, 0, 0);
+        }
+        lv_obj_add_event_cb(t, toggle_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
+        if (i < 4) shadeToggles_[i] = t;
+        else extraToggles_[i - 4] = t;
     }
 
-    /* metallic sliders */
-    lv_obj_t* lb = lv_label_create(shade_);
-    lv_label_set_text(lb, LV_SYMBOL_EYE_OPEN);
-    lv_obj_set_style_text_color(lb, SILVER(), 0);
-    lv_obj_align(lb, LV_ALIGN_TOP_LEFT, 12, 148);
+    /* metallic sliders: glyph 12..30, track 36..228 (symmetric) */
+    lv_obj_t* lb = lv_img_create(shade_);
+    const lv_img_dsc_t* brightIc = icon_manager::sysIcon(icon_manager::SYS_BRIGHTNESS);
+    if (brightIc) lv_img_set_src(lb, brightIc);
+    else lv_label_set_text(lb, LV_SYMBOL_EYE_OPEN);
+    lv_obj_set_style_img_opa(lb, LV_OPA_70, 0);
+    lv_obj_align(lb, LV_ALIGN_TOP_LEFT, 8, 160);
     SysConfig c = storage.getConfig();
-    shadeBright_ = slider(shade_, 168, 10, 10, 255, c.brightness, bright_cb);
-    lv_obj_align(shadeBright_, LV_ALIGN_TOP_LEFT, 34, 148);
+    shadeBright_ = slider(shade_, 192, 14, 10, 255, c.brightness, bright_cb);
+    lv_obj_align(shadeBright_, LV_ALIGN_TOP_LEFT, 36, 160);
     lv_obj_add_event_cb(shadeBright_, bright_commit_cb, LV_EVENT_RELEASED, nullptr);
 
-    lv_obj_t* lvv = lv_label_create(shade_);
-    lv_label_set_text(lvv, LV_SYMBOL_AUDIO);
-    lv_obj_set_style_text_color(lvv, SILVER(), 0);
-    lv_obj_align(lvv, LV_ALIGN_TOP_LEFT, 12, 178);
-    shadeVol_ = slider(shade_, 168, 10, 0, 100, (int)(c.masterVol * 100), vol_cb);
-    lv_obj_align(shadeVol_, LV_ALIGN_TOP_LEFT, 34, 178);
+    lv_obj_t* lvv = lv_img_create(shade_);
+    const lv_img_dsc_t* volIc = icon_manager::sysIcon(icon_manager::SYS_VOLUME);
+    if (volIc) lv_img_set_src(lvv, volIc);
+    else lv_label_set_text(lvv, LV_SYMBOL_AUDIO);
+    lv_obj_set_style_img_opa(lvv, LV_OPA_70, 0);
+    lv_obj_align(lvv, LV_ALIGN_TOP_LEFT, 8, 188);
+    shadeVol_ = slider(shade_, 192, 14, 0, 100, (int)(c.masterVol * 100), vol_cb);
+    lv_obj_align(shadeVol_, LV_ALIGN_TOP_LEFT, 36, 188);
     lv_obj_add_event_cb(shadeVol_, vol_commit_cb, LV_EVENT_RELEASED, nullptr);
 
     /* mini player card */
-    lv_obj_t* pl = card(shade_, 216, 70);
-    lv_obj_align(pl, LV_ALIGN_TOP_MID, 0, 200);
+    lv_obj_t* pl = card(shade_, 216, 62);
+    lv_obj_align(pl, LV_ALIGN_TOP_MID, 0, 212);
     shadeTrackLbl_ = lv_label_create(pl);
     lv_obj_set_style_text_color(shadeTrackLbl_, WHITE(), 0);
     lv_obj_set_width(shadeTrackLbl_, 140);
@@ -402,12 +443,13 @@ void buildAboveChrome() {
     lv_obj_set_style_bg_color(shadeProg_, WHITE(), LV_PART_INDICATOR);
     lv_obj_set_style_radius(shadeProg_, 2, LV_PART_INDICATOR);
 
-    shadePlayBtn_ = roundBtn(pl, 30, LV_SYMBOL_PLAY, true, shade_play_cb, nullptr);
-    lv_obj_align(shadePlayBtn_, LV_ALIGN_BOTTOM_MID, 0, -5);
-    lv_obj_t* prev = roundBtn(pl, 26, LV_SYMBOL_PREV, false, shade_prev_cb, nullptr);
-    lv_obj_align_to(prev, shadePlayBtn_, LV_ALIGN_OUT_LEFT_MID, -12, 0);
-    lv_obj_t* next = roundBtn(pl, 26, LV_SYMBOL_NEXT, false, shade_next_cb, nullptr);
-    lv_obj_align_to(next, shadePlayBtn_, LV_ALIGN_OUT_RIGHT_MID, 12, 0);
+    shadePlayBtn_ = roundBtn(pl, 28, LV_SYMBOL_PLAY, true, shade_play_cb, nullptr);
+    lv_obj_align(shadePlayBtn_, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_t* prev = roundBtn(pl, 24, LV_SYMBOL_PREV, false, shade_prev_cb, nullptr);
+    lv_obj_align(prev, LV_ALIGN_TOP_MID, -44, 30);
+    lv_obj_t* next = roundBtn(pl, 24, LV_SYMBOL_NEXT, false, shade_next_cb, nullptr);
+    lv_obj_align(next, LV_ALIGN_TOP_MID, 44, 30);
+    lv_obj_align(shadeProg_, LV_ALIGN_TOP_LEFT, 10, 24);
 
     lv_obj_add_flag(shade_, LV_OBJ_FLAG_HIDDEN);
 }
@@ -429,6 +471,10 @@ void refresh() {
     toggleSync(1, wireless.bleEnabled());
     toggleSync(2, led.mode() != LED_MODE_OFF);
     toggleSync(3, ui::dnd());
+    if (extraToggles_[0] && lv_obj_is_valid(extraToggles_[0]))
+        toggleSyncObj(extraToggles_[0], espnow.enabled());
+    if (extraToggles_[1] && lv_obj_is_valid(extraToggles_[1]))
+        toggleSyncObj(extraToggles_[1], espnow.pairing());
 
     String t = audio.musicTitle();
     lv_label_set_text(shadeTrackLbl_, audio.musicPlaying() && t.length() ? t.c_str() : "No track");
